@@ -1,5 +1,5 @@
-/* 27.1.1-719b9d */
-var NAME = 'kordon-27.1.1-719b9d', FILES = ["./","index.html","kordon.js","manifest.webmanifest","img/kokpit.png","icons/icon-120.png","icons/icon-152.png","icons/icon-180.png","icons/icon-192.png","icons/icon-512.png"], SIZE = [1840,1840,415639,651,29904,7574,11112,13934,15656,52216], TOTAL = 550366, got = 0, told = 0;
+/* 27.1.1-317875 */
+var NAME = 'kordon-27.1.1-317875', FILES = ["./","index.html","kordon.js","manifest.webmanifest","img/kokpit.png","img/oryginal-1.jpg","icons/icon-120.png","icons/icon-152.png","icons/icon-180.png","icons/icon-192.png","icons/icon-512.png"], SIZE = [2992,2992,619203,651,29904,28124,7574,11112,13934,15656,52216], TOTAL = 784358, got = 0, told = 0;
 /* postep pobierania dla otwartych okien gry; zapis plikow od niego nie zalezy */
 function add(n) {
   got += n; var p = Math.min(1, got / TOTAL); if (p - told < 0.02 && p < 1) return; told = p;

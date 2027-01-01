@@ -1,6 +1,6 @@
 /* KORDON - rdzen: matematyka, losowosc, zapis.
    Caly kod gry to ES5 (bez let/const/=>), zeby dzialal w Safari od iOS 7 wzwyz (iPhone 4S). */
-window.L = { VERSION: '27.1.1-719b9d', scenes: {} };
+window.L = { VERSION: '27.1.1-317875', scenes: {} };
 (function (L) {
   'use strict';
   L.TAU = Math.PI * 2;
@@ -75,7 +75,7 @@ window.L = { VERSION: '27.1.1-719b9d', scenes: {} };
     }
   };
 
-  L.opt = { lang: '', music: 0.6, sfx: 0.9, invert: false, assist: true, quality: -1, mouse: true, diff: 1, seen: {} };
+  L.opt = { lang: '', music: 0.6, sfx: 0.9, invert: false, assist: true, quality: -1, engine: 'auto', mouse: true, tv: false, diff: 1, seen: {} };
   L.loadOpt = function () {
     var o = L.store.get('opt'), k;
     if (o) for (k in L.opt) if (o.hasOwnProperty(k) && typeof o[k] === typeof L.opt[k]) L.opt[k] = o[k];
@@ -113,12 +113,15 @@ window.L = { VERSION: '27.1.1-719b9d', scenes: {} };
   L.setQuality = function (n) {
     L.qLevel = L.clamp(n, 0, 3);
     L.q = LV[L.qLevel];
-    if (L.sky && !L.q.sky) L.sky.drop(); if (L.city && !L.q.city) L.city.drop(); /* slabszy poziom: oddajemy pamiec po obrazach miast */
+    if (L.sky && !L.q.sky) L.sky.drop(); if (L.city && !L.q.city && !L.glOn()) L.city.drop(); /* slabszy poziom: oddajemy pamiec po obrazach miast */
     L.resize();
   };
+  L.glOn = function () { var E = L.engine; return !!(E && E.on && E.umie.space); }; /* walke narysuje WebGL */
+  L.glLevel = function () { return LV[L.opt.quality >= 0 ? L.opt.quality : 3]; }; /* z jaka jakoscia rysuje WebGL, takze wtedy, gdy biezacy ekran nalezy do Canvas */
   L.guessQuality = function () {
     var ua = navigator.userAgent || '', m = /OS (\d+)_\d/.exec(ua), small = window.screen && Math.min(screen.width, screen.height) <= 320;
     if (L.opt.quality >= 0) return L.opt.quality;
+    if (L.engine.now === 'webgl') return 3; /* karta graficzna: zawsze pelne detale, w razie potrzeby spada tylko gestosc obrazu (L.engine.tune) */
     var saved = L.store.get('autoq');
     if (typeof saved === 'number') return saved;
     if (/iP(hone|od|ad)/.test(ua) && m && +m[1] <= 10) return +m[1] <= 7 ? 0 : 1;
@@ -129,6 +132,7 @@ window.L = { VERSION: '27.1.1-719b9d', scenes: {} };
      (np. tryb oszczedzania baterii sam ogranicza obraz do 30 klatek), wraca do poprzedniej. */
   var acc = 0, cnt = 0, slow = 0, trial = 0, locked = false;
   L.tuneQuality = function (ms) {
+    if (L.engine.now === 'webgl') { L.engine.tune(ms); return; }
     if (L.opt.quality >= 0 || locked || ms > 250) return;
     acc += ms; cnt++;
     if (cnt < 75) return;
@@ -142,16 +146,21 @@ window.L = { VERSION: '27.1.1-719b9d', scenes: {} };
     if (slow >= 2 && L.qLevel > 0) { slow = 0; trial = avg; L.setQuality(L.qLevel - 1); }
   };
 
-  L.initGfx = function (cv) { canvas = cv; ctx = L.ctx = cv.getContext('2d'); L.canvas = cv; };
+  L.initGfx = function (cv) { canvas = cv; ctx = L.ctx = cv.getContext('2d'); L.canvas = cv; if (L.engine) L.engine.init(cv, ctx); };
+  L.G = null; /* szybkie sciezki WebGL; null = rysuje Canvas */
+  L.setCtx = function (c) { ctx = L.ctx = c; };
   function inset(name) {
     var el = document.getElementById('safe'), v = 0;
     if (el && window.getComputedStyle) v = parseFloat(window.getComputedStyle(el)['padding' + name]) || 0;
     return v;
   }
+  /* ile pikseli ma caly ekran na tym poziomie jakosci. Nie okno: pasek Safari i obrot nie moga zmieniac decyzji, bo nowy kontekst WebGL liczy wszystkie tekstury od nowa */
+  L.pixels = function (n) { var s = window.screen || {}, d = Math.min(window.devicePixelRatio || 1, LV[n].dpr); return Math.min((s.width || window.innerWidth || 480) * (s.height || window.innerHeight || 320) * d * d, [260000, 420000, 1300000, 2600000][n]); };
   L.resize = function () {
     if (!canvas) return;
     var W = window.innerWidth || 480, H = window.innerHeight || 320;
     var dpr = Math.min(window.devicePixelRatio || 1, L.q.dpr), max = [260000, 420000, 1300000, 2600000][L.qLevel];
+    if (L.engine && L.engine.now === 'webgl' && L.engine.den && L.opt.quality < 0) dpr = Math.min(dpr, L.engine.den);
     if (W * H * dpr * dpr > max) dpr = Math.sqrt(max / (W * H));
     V.W = W; V.H = H; V.s = dpr; V.portrait = H > W;
     canvas.width = Math.max(1, Math.round(W * dpr)); canvas.height = Math.max(1, Math.round(H * dpr));
@@ -160,6 +169,7 @@ window.L = { VERSION: '27.1.1-719b9d', scenes: {} };
     V.cx = W / 2; V.cy = H * (V.portrait ? 0.42 : 0.46);
     V.f = V.portrait ? W * 1.05 : Math.max(H * 0.92, W * 0.6);
     V.sl = inset('Left'); V.sr = inset('Right'); V.st = inset('Top'); V.sb = inset('Bottom');
+    if (L.engine) L.engine.resize();
     L.onresize && L.onresize();
   };
   L.begin = function () { ctx.setTransform(V.s, 0, 0, V.s, 0, 0); ctx.globalAlpha = 1; ctx.globalCompositeOperation = 'source-over'; };
@@ -180,7 +190,7 @@ window.L = { VERSION: '27.1.1-719b9d', scenes: {} };
     var n = soft ? 128 : 64, c = mk(n, n), x = c.getContext('2d'), gr = x.createRadialGradient(n / 2, n / 2, 0, n / 2, n / 2, n / 2);
     if (soft) { gr.addColorStop(0, L.rgba(col, 0.55)); gr.addColorStop(0.4, L.rgba(col, 0.2)); gr.addColorStop(1, L.rgba(col, 0)); }
     else { gr.addColorStop(0, 'rgba(255,255,255,1)'); gr.addColorStop(0.16, L.rgba(col, 0.95)); gr.addColorStop(0.42, L.rgba(col, 0.32)); gr.addColorStop(1, L.rgba(col, 0)); }
-    x.fillStyle = gr; x.fillRect(0, 0, n, n);
+    x.fillStyle = gr; x.fillRect(0, 0, n, n); if (soft && col !== '#ffffff') { c.tint = L.rgba(col, 1); c.base = glowSprite('#ffffff', true); } /* miekka plama ma jeden kolor, wiec WebGL barwi jedna biala (gl.js) zamiast trzymac na karcie osobna dla kazdego */
     glows[key] = c;
     return c;
   }
@@ -377,7 +387,7 @@ window.L = { VERSION: '27.1.1-719b9d', scenes: {} };
   }
   /* kind, al, low: niebo z mglawicami na najmocniejszych urzadzeniach, patrz sky.js */
   L.drawSky = function (streak, kind, al, low) {
-    if (!stars) makeStars(); if (L.q.sky && kind) { if (L.planetReady('s:' + kind) && (al === undefined || al === 1) && full === kind) { L.sky.draw(kind, 1, low); return; } full = ''; }
+    if (!stars) makeStars(); if (L.q.sky && kind) { if (L.planetReady(L.G ? L.skyKey(kind) : 's:' + kind) && (al === undefined || al === 1) && full === kind) { L.sky.draw(kind, 1, low); return; } full = ''; }
     var i, p, n = L.q.stars, c = L.cam, W = V.W, H = V.H, b;
     ctx.globalAlpha = 1; ctx.fillStyle = C.bg; ctx.fillRect(0, 0, W, H);
     L.add();
@@ -419,7 +429,7 @@ window.L = { VERSION: '27.1.1-719b9d', scenes: {} };
   /* ---------- modele low-poly ---------- */
   var SH = 24;
   L.shades = function (rgb) {
-    var a = [], i, k;
+    var a = [], i, k; a.rgb = rgb;
     for (i = 0; i < SH; i++) {
       k = 0.22 + 0.9 * i / (SH - 1);
       a.push('rgb(' + Math.min(255, Math.round(rgb[0] * k + 6)) + ',' + Math.min(255, Math.round(rgb[1] * k + 6)) + ',' + Math.min(255, Math.round(rgb[2] * k + 14)) + ')');
@@ -480,6 +490,7 @@ window.L = { VERSION: '27.1.1-719b9d', scenes: {} };
     var ax = (b.rx * c.rx + b.ry * c.ry + b.rz * c.rz) * sc, ay = (b.rx * c.ux + b.ry * c.uy + b.rz * c.uz) * sc, az = (b.rx * c.fx + b.ry * c.fy + b.rz * c.fz) * sc;
     var bx = (b.ux * c.rx + b.uy * c.ry + b.uz * c.rz) * sc, by = (b.ux * c.ux + b.uy * c.uy + b.uz * c.uz) * sc, bz = (b.ux * c.fx + b.uy * c.fy + b.uz * c.fz) * sc;
     var ex = (b.fx * c.rx + b.fy * c.ry + b.fz * c.rz) * sc, ey = (b.fx * c.ux + b.fy * c.uy + b.fz * c.uz) * sc, ez = (b.fx * c.fx + b.fy * c.fy + b.fz * c.fz) * sc;
+    if (L.G) return L.G.model(m, ox, oy, oz, ax, ay, az, bx, by, bz, ex, ey, ez, sc, flap, flash, alpha, light, fHi);
     var v = m.v, n = v.length / 6, i, j, q;
     var lx = light.x, ly = light.y, lz = light.z;
     for (i = 0; i < n; i++) {
@@ -559,11 +570,13 @@ window.L = { VERSION: '27.1.1-719b9d', scenes: {} };
     return h;
   }
   function ridge(x, y, z, n) { return 1 - abs(fbm(x, y, z, n) * 2 - 1); }
-  var HO = {}, SURF = {
+  var HO = {}, HP = { oruna: [411, 74, 0.014, 0.15], sellen: [97, 86, 0.012, 0.12], karbon: [733, 46, 0.014, 0.13], baza: [58, 60, 0.014, 0.12] };
+  function hole(k) { return HO[k] || (HP[k] ? HO[k] = holes.apply(null, HP[k]) : null); }
+  var SURF = {
     /* pustynia: wydmy, kaniony, kratery, pyl w atmosferze */
     oruna: function (x, y, z, o) {
       var w = fbm(x * 1.5 + 3, y * 1.9, z * 1.5, 3), h = fbm(x * 2.3 + w * 1.7 + 41, y * 3.6 + w, z * 2.3, 6), c = ridge(x * 1.9 + w, y * 2.6 + 9, z * 1.9 + w * 1.4, 4), k = L.smooth(0.93, 0.985, c), dn = noise3(x * 70 + w * 22, y * 19, z * 70);
-      var cr = crater(HO.oruna || (HO.oruna = holes(411, 74, 0.014, 0.15)), x, y, z, o);
+      var cr = crater(HO.oruna || hole('oruna'), x, y, z, o);
       o.h = h * 0.9 + dn * 0.022 * (1 - k) - k * 0.1 + cr; ramp([[0.28, 58, 26, 22], [0.42, 122, 56, 34], [0.53, 178, 94, 52], [0.64, 214, 146, 88], [0.78, 240, 204, 154]], h + (dn - 0.5) * 0.08 + cr * 0.4, o);
       mix(o, 48, 20, 20, k * 0.62); mix(o, 62, 28, 24, o.q * 0.3);
       var cap = L.smooth(0.8, 0.9, abs(y) + (noise3(x * 9, y * 9, z * 9) - 0.5) * 0.16); mix(o, 242, 232, 222, cap * 0.9); o.c = L.smooth(0.58, 0.82, fbm(x * 1.7 + w * 2, y * 8 + 3, z * 1.7, 4)) * 0.34; o.cr = 236; o.cg = 190; o.cb = 140;
@@ -571,7 +584,7 @@ window.L = { VERSION: '27.1.1-719b9d', scenes: {} };
     /* lodowy glob: pekniecia, grzbiety, jasne kratery */
     sellen: function (x, y, z, o) {
       var w = fbm(x * 1.8, y * 1.8 + 7, z * 1.8, 3), h = fbm(x * 3 + w + 13, y * 3, z * 3 + w, 6), a = ridge(x * 1.6 + w * 0.8, y * 1.6, z * 1.6 + 4, 3), b = ridge(x * 4.2 + 2, y * 4.2 + w, z * 4.2, 3);
-      var k = L.smooth(0.965, 0.995, a), k2 = L.smooth(0.965, 0.995, b) * 0.6, cr = crater(HO.sellen || (HO.sellen = holes(97, 86, 0.012, 0.12)), x, y, z, o);
+      var k = L.smooth(0.965, 0.995, a), k2 = L.smooth(0.965, 0.995, b) * 0.6, cr = crater(HO.sellen || hole('sellen'), x, y, z, o);
       o.h = h * 0.75 + L.smooth(0.9, 0.965, a) * 0.045 - k * 0.07 - k2 * 0.04 + cr + noise3(x * 44, y * 44, z * 44) * 0.022; ramp([[0.3, 62, 88, 124], [0.45, 122, 152, 184], [0.55, 184, 206, 224], [0.7, 238, 246, 252]], h + cr * 0.5, o);
       mix(o, 30, 92, 138, k * 0.85); mix(o, 58, 116, 158, k2); mix(o, 244, 250, 255, o.q * 0.34); o.s = 0.25; o.c = 0;
     },
@@ -586,13 +599,13 @@ window.L = { VERSION: '27.1.1-719b9d', scenes: {} };
     /* wulkaniczna skorupa: siec lawy o roznej szerokosci, kaldery */
     karbon: function (x, y, z, o) {
       var w = fbm(x * 1.7 + 11, y * 1.7, z * 1.7, 3), h = fbm(x * 3.1 + w, y * 3.1 + 6, z * 3.1, 6), a = ridge(x * 1.9 + w * 1.2, y * 1.9, z * 1.9 + 8, 4), b = ridge(x * 4.8, y * 4.8 + w * 2, z * 4.8 + 3, 3), act = L.smooth(0.4, 0.62, fbm(x * 1.4 + 50, y * 1.4, z * 1.4, 3));
-      var cr = crater(HO.karbon || (HO.karbon = holes(733, 46, 0.014, 0.13)), x, y, z, o), la = L.smooth(0.962 - act * 0.03, 0.995, a), lb = L.smooth(0.965, 0.997, b) * act;
+      var cr = crater(HO.karbon || hole('karbon'), x, y, z, o), la = L.smooth(0.962 - act * 0.03, 0.995, a), lb = L.smooth(0.965, 0.997, b) * act;
       o.h = h * 0.95 + cr - la * 0.09 - lb * 0.05 + noise3(x * 52, y * 52, z * 52) * 0.03; ramp([[0.3, 24, 17, 20], [0.5, 62, 44, 44], [0.62, 92, 66, 60], [0.75, 128, 98, 86]], h + cr * 0.3, o);
       o.e = Math.max(la, lb * 0.85); if (o.q > 0.55 && act > 0.35) o.e = Math.max(o.e, (o.q - 0.55) * 2.2 * act); o.e2 = Math.max(L.smooth(0.86, 0.97, a) * 0.3, L.smooth(0.9, 0.97, b) * 0.16 * act); o.c = 0;
     },
     /* planeta przerabiana na baze: skala z kraterami, a na niej zagniezdzone plyty i rozgrzane kanaly */
     baza: function (x, y, z, o) {
-      var w = fbm(x * 1.6 + 23, y * 1.6, z * 1.6, 4), h = fbm(x * 3.6 + w, y * 3.6, z * 3.6 + 12, 5), pl = L.smooth(0.44, 0.47, w + (h - 0.5) * 0.12), cr = crater(HO.baza || (HO.baza = holes(58, 60, 0.014, 0.12)), x, y, z, o);
+      var w = fbm(x * 1.6 + 23, y * 1.6, z * 1.6, 4), h = fbm(x * 3.6 + w, y * 3.6, z * 3.6 + 12, 5), pl = L.smooth(0.44, 0.47, w + (h - 0.5) * 0.12), cr = crater(HO.baza || hole('baza'), x, y, z, o);
       ramp([[0.3, 34, 36, 44], [0.5, 66, 68, 78], [0.7, 112, 110, 114]], h + cr * 0.4, o); o.h = h * 0.9 + cr + noise3(x * 48, y * 48, z * 48) * 0.03; o.c = 0;
       if (pl <= 0) return;
       var la = Math.asin(L.clamp(y, -1, 1)), ring = Math.max(1, Math.round(Math.cos(Math.round(la * 4.5) / 4.5) * 26)), u = (Math.atan2(x, z) / L.TAU + 0.5) * ring, v = la * 4.5 + 20.5, cu = floor(u), cv = floor(v), fu = u - cu, fv = v - cv, r = rnd(cu, cv, 1), aspect = Math.cos(la) * L.TAU / ring * 4.5;
@@ -669,7 +682,7 @@ window.L = { VERSION: '27.1.1-719b9d', scenes: {} };
     }
   }
   function skyB(J, j, d, base) { for (var i = 0, n = J.n, k = j * n * 3, o = base; i < n; i++, k += 3, o += 4) { d[o] = J.al[k]; d[o + 1] = J.al[k + 1]; d[o + 2] = J.al[k + 2]; d[o + 3] = 255; } }
-  return { job: job, rowA: rowA, rowB: rowB, gndA: gndA, gndB: gndB, skyA: skyA, skyB: skyB };
+  return { job: job, rowA: rowA, rowB: rowB, gndA: gndA, gndB: gndB, skyA: skyA, skyB: skyB, hole: hole, point: function (t, x, y, z, o) { cutO = 9; o.e = o.e2 = o.s = o.c = o.q = 0; SURF[t](x, y, z, o); } };
   }
 
   /* palety nieba: a, c = barwy po obu stronach pasa, b = jego srodek, g = glebia, n = prostopadla do pasa, h = o ile pas lezy ponad horyzontem (wtedy widac go z kazdego kursu), w = szerokosc, m = gorna granica jasnosci */
@@ -692,25 +705,39 @@ window.L = { VERSION: '27.1.1-719b9d', scenes: {} };
       if (!window.Worker || !window.Blob || !window.URL || !URL.createObjectURL) throw 0;
       var src = 'var K=(' + kit.toString() + ')(' + JSON.stringify(L.PAL) + ',' + JSON.stringify(PERM) + ',' + JSON.stringify(L.SKY) + ');onmessage=function(m){var t=m.data.t,n=m.data.n,p=t.charAt(1)===":"?t.charAt(0):"",J=K.job(p?t.slice(2):t,n),A=p==="g"?K.gndA:p==="s"?K.skyA:K.rowA,B=p==="g"?K.gndB:p==="s"?K.skyB:K.rowB,d=new Uint8ClampedArray(n*n*4),j;for(j=0;j<=n;j++){if(j<n)A(J,j);if(j>0)B(J,j-1,d,(j-1)*n*4);}postMessage({t:t,n:n,b:d.buffer},[d.buffer]);};';
       wk = new Worker(URL.createObjectURL(new Blob([src], { type: 'application/javascript' })));
-      wk.onmessage = function (m) { var q = m.data, J = jobs[q.t], im; busy = false; next(); if (!J || J.n !== q.n || J.done) return; var x = J.cv.getContext('2d'); im = x.createImageData(q.n, q.n); im.data.set(new Uint8ClampedArray(q.b)); x.putImageData(im, 0, 0); J.done = true; };
+      wk.onmessage = function (m) { var q = m.data, J = jobs[q.t], im; busy = false; next(); if (!J || J.n !== q.n || J.done) return; if (J.p === 'g' && glw()) { J.px = new Uint8Array(q.b); J.done = true; return; } /* teren idzie prosto na karte, bez plotna */ if (J.cv.width !== J.n) J.cv = mk(J.n, J.n); var x = J.cv.getContext('2d'); im = x.createImageData(q.n, q.n); im.data.set(new Uint8ClampedArray(q.b)); x.putImageData(im, 0, 0); J.done = true; };
       wk.onerror = function () { noWk = true; wk = null; busy = false; for (var k in jobs) if (!jobs[k].done) jobs[k].w = false; };
     } catch (e) { noWk = true; wk = null; }
     return wk;
   }
+  /* czy w tym miejscu niskiej orbity da sie mieszkac: bez morza, lawy i gestych chmur. x, z jak w orbit.js */
+  var LD = {}; function land(t, x, z) { K = K || kit(L.PAL, PERM, L.SKY); x *= 0.62 / 6400; z *= 0.62 / 6400; K.point(t, x, z, Math.sqrt(1 - x * x - z * z), LD); return LD.s < 0.5 && LD.c < 0.5 && LD.e < 0.2 && LD.e2 < 0.2; }
+  L.planetKit = { land: land, perm: PERM, holes: function (k) { K = K || kit(L.PAL, PERM, L.SKY); return K.hole(k); } }; /* dla glgen.js */
+  /* Gdy walke narysuje WebGL, teren i niebo liczy karta graficzna (glgen.js), i to juz na ekranach, ktore rysuje Canvas: dlatego rozmiar bierze sie z poziomu WebGL, a nie z biezacego */
+  var glw = L.glOn;
+  function card(p, ty) { var E = L.engine, g = glw() && E.gen && E.G && E.G.gen; return g && p && g.can(p, ty) ? g : null; }
+  function size(p) { var q = L.q; if (p && glw()) q = L.glLevel(); return p === 'g' ? q.gp : p ? q.sky : L.q.hp; }
+  function off(J) { if (J.cv) J.cv.width = J.cv.height = 1; if (J.tx || J.tl) L.engine.G.drop(J); if (J.g) J.g.drop(J); delete jobs[J.t]; }
+  /* niebo do walki: z karty albo obraz na plotnie */
+  L.skyKey = function (kind) { return (card('S', kind) && L.glLevel().sky ? 'S:' : 's:') + kind; };
   /* zleca planete; w watku liczy sie sama, bez watkow po kawalku przy kolejnych wywolaniach. Klucz 'g:nazwa' oznacza teren z niskiej orbity. */
-  L.planetWarm = function (key) {
-    var pf = key.charAt(1) === ':' ? key.charAt(0) : '', g = pf === 'g', sk = pf === 's', ty = pf ? key.slice(2) : key, n = g ? L.q.gp : sk ? L.q.sky : L.q.hp, J = jobs[key], k, o, cnt; if (!n || !(sk ? L.SKY : L.PAL)[ty]) return null;
+  L.planetWarm = function (key, sun) { /* sun: slonce w miejscu walki, dla rzezby terenu */
+    var pf = key.charAt(1) === ':' ? key.charAt(0) : '', g = pf === 'g', sk = pf === 's' || pf === 'S', ty = pf ? key.slice(2) : key, n = size(pf), J = jobs[key], k, o, cnt, c = pf === 's' ? null : card(pf, ty); if (!n || !(sk ? L.SKY : L.PAL)[ty]) return null;
+    if (pf === 'S' && !c) return null; if (J && J.g && J.g !== c) { off(J); J = null; }
     if (!J || J.n !== n) {
-      if (pf) { cnt = 0; o = null; for (k in jobs) if (jobs[k].p === pf && jobs[k].done && k !== key) { cnt++; if (!o || jobs[k].want < o.want) o = jobs[k]; } if (cnt > 2) { o.cv.width = o.cv.height = 1; delete jobs[o.t]; } } /* teren i niebo zajmuja duzo pamieci: trzymamy najwyzej po trzy */
-      J = jobs[key] = { t: key, ty: ty, p: pf, want: 0, sent: false, n: n, cv: mk(n, n), a: 0, j: 0, w: false, done: false }; if (worker()) { J.w = true; next(); }
-    }
+      if (J) off(J);
+      if (pf) { cnt = 0; o = null; for (k in jobs) if (jobs[k].p === pf && jobs[k].done && k !== key) { cnt++; if (!o || jobs[k].want < o.want) o = jobs[k]; } if (cnt > (glw() ? 1 : 2)) off(o); } /* teren i niebo zajmuja duzo pamieci: trzymamy najwyzej po trzy */
+      if (c) { J = jobs[key] = { t: key, ty: ty, p: pf, g: c, want: 0, n: n, a: 0, done: false, sun: sun || L.orbit.sun }; c.add(J); return J; }
+      J = jobs[key] = { t: key, ty: ty, p: pf, want: 0, sent: false, n: n, cv: g && glw() && worker() ? mk(1, 1) : mk(n, n), a: 0, j: 0, w: false, done: false }; if (worker()) { J.w = true; next(); }
+    } else if (J.g && g && sun) J.g.sun(J, sun); /* to samo miejsce z innym sloncem: cienie od nowa */
     return J;
   };
   /* zwraca gotowa planete {c: plotno, a: krycie przy wejsciu} albo null, dopoki sie liczy; ms = ile czasu wolno zuzyc w tej klatce */
   L.planetHQ = function (type, ms) {
     var J = L.planetWarm(type), now = L.now(), t0 = now, cnt = 0, n, x, im; if (!J) return null; J.want = now;
-    if (J.done) { if (J.a < 1) J.a = Math.min(1, J.a + 0.035); return { c: J.cv, a: J.a }; }
-    if (J.w || last === now) return null; last = now; n = J.n; K = K || kit(L.PAL, PERM, L.SKY); J.k = J.k || K.job(J.ty, n); x = J.cv.getContext('2d');
+    if (J.g && !L.G) return null; /* ten obraz lezy tylko na karcie */
+    if (J.done) { if (J.p === 'g' && L.G && !L.G.load(J)) return null; if (J.a < 1) J.a = J.g && L.loading() ? 1 : Math.min(1, J.a + 0.035); J.c = J.cv; return J; }
+    if (J.g || J.w || last === now) return null; last = now; n = J.n; if (J.cv.width !== n) J.cv = mk(n, n); K = K || kit(L.PAL, PERM, L.SKY); J.k = J.k || K.job(J.ty, n); x = J.cv.getContext('2d');
     while (J.j <= n && cnt < 40) { /* rowB potrzebuje sasiednich wierszy, wiec idzie krok za rowA */
       if (J.j < n) K[J.p === 'g' ? 'gndA' : J.p === 's' ? 'skyA' : 'rowA'](J.k, J.j); if (J.j > 0) { im = x.createImageData(n, 1); K[J.p === 'g' ? 'gndB' : J.p === 's' ? 'skyB' : 'rowB'](J.k, J.j - 1, im.data, 0); x.putImageData(im, 0, J.j - 1); }
       J.j++; cnt++; if (L.now() - t0 > ms) break;
@@ -718,7 +745,10 @@ window.L = { VERSION: '27.1.1-719b9d', scenes: {} };
     if (J.j > n) { J.done = true; J.k = null; }
     return null;
   };
-  L.planetDrop = function (pre) { for (var k in jobs) if (k.slice(0, pre.length) === pre) { jobs[k].cv.width = jobs[k].cv.height = 1; delete jobs[k]; } }; /* zwalnia pamiec */
+  L.planetDrop = function (pre) { for (var k in jobs) if (k.slice(0, pre.length) === pre) off(jobs[k]); }; /* zwalnia pamiec */
+  L.planetForget = function (key) { if (jobs[key]) off(jobs[key]); }; /* karta nie dala rady: nastepne zlecenie dostanie watek */
+  L.planetPart = function (key) { var J = jobs[key]; return !J || !J.g || J.done ? 1 : 0.95 * Math.min(1, (J.k || 0) / (J.p === 'S' ? 16 : 128)); }; /* ile gotowe; tego, co liczy watek, nie ma sensu oczekiwac */
+  L.planetBusy = function () { return busy; }; /* watek wlasnie liczy i zabiera procesor */
   L.planetReady = function (type) { return !!(jobs[type] && jobs[type].done); };
 })(window.L);
 
@@ -728,10 +758,10 @@ window.L = { VERSION: '27.1.1-719b9d', scenes: {} };
   'use strict';
   var V = L.view, cam = L.cam, Y = L.sky = {}, NA = 48, NE = 24, DX = null, PX = [], PY = [], PZ = [], BU = null, ST = {}, sp = {}, last = 0;
   function frac(v) { return v - Math.floor(v); }
-  Y.of = function (n) { return !n || n.t === 'dock' ? 'pustka' : n.t === 'base' ? 'baza' : n.k; };
+  Y.of = function (n) { return !n || n.t === 'dock' || n.t === 'void' ? 'pustka' : n.t === 'base' ? 'baza' : n.k; };
   /* kierunek do slonca: staly dla planety w danej misji, a kolejne miejsca sa od siebie daleko */
   Y.sunOf = function (n) {
-    var i = n ? n.id : 0, m = L.S ? L.S.night : 1, a = (frac(0.19 + i * 0.618 + m * 0.377) * 2 - 1) * 1.7, e = frac(0.43 + i * 0.381 + m * 0.271), w = n && n.t === 'world';
+    var i = n ? n.t === 'void' ? n.sid % 50 : n.id : 0, m = L.S ? L.S.night : 1, a = (frac(0.19 + i * 0.618 + m * 0.377) * 2 - 1) * 1.7, e = frac(0.43 + i * 0.381 + m * 0.271), w = n && n.t === 'world';
     if (Math.abs(a) < 0.16) a = a < 0 ? -0.16 : 0.16; /* nie na samym srodku w chwili przylotu */
     e = w ? 0.13 + 0.45 * e : 0.38 + 0.16 * e; return { x: Math.sin(a) * Math.cos(e), y: Math.sin(e), z: Math.cos(a) * Math.cos(e) };
   };
@@ -752,7 +782,8 @@ window.L = { VERSION: '27.1.1-719b9d', scenes: {} };
   }
   /* rysuje niebo; zwraca krycie 0..1 (0 = jeszcze sie liczy). low: nad planeta nie trzeba rysowac tego, co pod horyzontem */
   Y.draw = function (kind, al, low) {
-    var J = L.planetHQ('s:' + kind, 6), c = L.ctx, q = 0.5, W = Math.ceil(V.W * q), H = Math.ceil(V.H * q), x, i, j, k, n, N = NA + 1, a, b, z, e1x, e1y, e2x, e2y, ox, oy, w, h, h2, s, col, o; if (!J) return 0; al = (al === undefined ? 1 : al) * J.a;
+    var J = L.planetHQ(L.G ? L.skyKey(kind) : 's:' + kind, 6), c = L.ctx, q = 0.5, W = Math.ceil(V.W * q), H = Math.ceil(V.H * q), x, i, j, k, n, N = NA + 1, a, b, z, e1x, e1y, e2x, e2y, ox, oy, w, h, h2, s, col, o; if (!J) return 0; al = (al === undefined ? 1 : al) * J.a; s = starsOf(kind);
+    if (L.G) L.G.sky(J, al, low, kind, s, Math.max(0.8, V.u * 0.8)); else {
     if (!DX) dirs(); if (!BU || BU.canvas.width !== W || BU.canvas.height !== H) BU = L.mk(W, H).getContext('2d'); x = BU; n = J.c.width; w = n / NA; h = n / NE;
     for (i = k = 0; i < DX.length; i += 3, k++) { z = DX[i] * cam.fx + DX[i + 1] * cam.fy + DX[i + 2] * cam.fz; PZ[k] = z; if (z > 0.1) { PX[k] = (V.cx + (DX[i] * cam.rx + DX[i + 1] * cam.ry + DX[i + 2] * cam.rz) / z * V.f) * q; PY[k] = (V.cy - (DX[i] * cam.ux + DX[i + 1] * cam.uy + DX[i + 2] * cam.uz) / z * V.f) * q; } }
     /* bufora celowo nie czyscimy: w ewentualnej szparze miedzy polami zostaje niebo z poprzedniej klatki, a nie czarna kreska */
@@ -764,11 +795,13 @@ window.L = { VERSION: '27.1.1-719b9d', scenes: {} };
       z = i ? 1 : 0; h2 = j ? 1 : 0; s += z + (a + s < n ? 1 : 0); o += h2 + (b + o < n ? 1 : 0); x.drawImage(J.c, a - z, b - h2, s, o, -z, -h2, s, o); /* piksel zakladki z kazdej strony */
     }
     c.globalAlpha = al; c.drawImage(BU.canvas, 0, 0, W, H, 0, 0, W / q, H / q);
-    s = starsOf(kind); b = Math.max(0.8, V.u * 0.8); col = ''; for (i = 0; i < 760; i++) { k = i * 3; if (low && s.p[k + 1] < -0.28) continue; z = s.p[k] * cam.fx + s.p[k + 1] * cam.fy + s.p[k + 2] * cam.fz; if (z < 0.3) continue; ox = V.cx + (s.p[k] * cam.rx + s.p[k + 1] * cam.ry + s.p[k + 2] * cam.rz) / z * V.f; oy = V.cy - (s.p[k] * cam.ux + s.p[k + 1] * cam.uy + s.p[k + 2] * cam.uz) / z * V.f; if (ox < 0 || oy < 0 || ox > V.W || oy > V.H) continue; a = s.b[i]; o = a > 0.5 ? '#fbfdff' : a > 0.16 ? '#b9cbe8' : '#7f93b8'; if (o !== col) c.fillStyle = col = o; a = b * (0.75 + a * 1.15); c.fillRect(ox, oy, a, a); }
+    s = starsOf(kind); b = Math.max(0.8, V.u * 0.8); col = ''; for (i = 0; i < 760; i++) { k = i * 3; if (low && s.p[k + 1] < -0.28) continue; z = s.p[k] * cam.fx + s.p[k + 1] * cam.fy + s.p[k + 2] * cam.fz; if (z < 0.3) continue; ox = V.cx + (s.p[k] * cam.rx + s.p[k + 1] * cam.ry + s.p[k + 2] * cam.rz) / z * V.f; oy = V.cy - (s.p[k] * cam.ux + s.p[k + 1] * cam.uy + s.p[k + 2] * cam.uz) / z * V.f; if (ox < 0 || oy < 0 || ox > V.W || oy > V.H) continue; a = s.b[i]; o = a > 0.5 ? '#fbfdff' : a > 0.16 ? '#b9cbe8' : '#7f93b8'; if (o !== col) c.fillStyle = col = o; a = b * (0.75 + a * 1.15); c.fillRect(ox, oy, a, a); } }
     L.add(); for (i = 0; i < s.g.length; i++) { k = s.g[i] * 3; if (low && s.p[k + 1] < -0.28) continue; o = L.dirCam(s.p[k], s.p[k + 1], s.p[k + 2]); if (o.z < 0.3) continue; a = (7 + 7 * ((i * 37) % 10) / 10) * V.u * (0.9 + 0.1 * Math.sin(L.now() / 700 + i * 2)); if (o.sx < -a || o.sy < -a || o.sx > V.W + a || o.sy > V.H + a) continue; c.globalAlpha = 0.85 * al; c.drawImage(cross(), o.sx - a, o.sy - a, a * 2, a * 2); } L.norm();
     return al;
   };
-  Y.drop = function () { BU = null; L.planetDrop('s:'); };
+  Y.drop = function () { BU = null; if (!L.engine || !L.engine.on) L.planetDrop('s:'); };
+  /* wszystko, co bedzie potrzebne w walce w tym miejscu. Wolane juz na mapie i w skoku */
+  Y.warm = function (n) { if (!n) return; L.planetWarm(L.skyKey(Y.of(n))); if (n.t === 'world') L.planetWarm('g:' + n.k, Y.sunOf(n)); };
 
   /* ---------- slonce ---------- */
   function rays() { /* nieregularne promienie, jeden obrazek na cala gre */
@@ -776,6 +809,7 @@ window.L = { VERSION: '27.1.1-719b9d', scenes: {} };
     for (i = 0; i < 46; i++) { a = r() * L.TAU; l = i < 8 ? 190 + r() * 60 : 70 + r() * 120; w = i < 8 ? 3.2 : 1.2 + r() * 2.6; x.save(); x.rotate(i < 8 ? i * L.TAU / 8 + 0.2 : a); g = x.createLinearGradient(0, 0, l, 0); g.addColorStop(0, 'rgba(255,255,255,' + (i < 8 ? 0.55 : 0.28) + ')'); g.addColorStop(0.35, 'rgba(210,230,255,' + (i < 8 ? 0.2 : 0.09) + ')'); g.addColorStop(1, 'rgba(160,200,255,0)'); x.fillStyle = g; x.beginPath(); x.moveTo(0, -w); x.lineTo(l, 0); x.lineTo(0, w); x.closePath(); x.fill(); x.restore(); } return c;
   }
   function streak() { var c = sp.str, x, g; if (c) return c; c = sp.str = L.mk(512, 32); x = c.getContext('2d'); x.translate(256, 16); x.scale(16, 1); g = x.createRadialGradient(0, 0, 0, 0, 0, 16); g.addColorStop(0, 'rgba(255,255,255,0.9)'); g.addColorStop(0.2, 'rgba(150,205,255,0.4)'); g.addColorStop(1, 'rgba(70,130,255,0)'); x.fillStyle = g; x.fillRect(-16, -16, 32, 32); return c; }
+  Y.parts = function (i) { return i ? streak() : rays(); };
   /* stan oslepienia: v = jak bardzo widac slonce, d = sila blasku, e = przyzwyczajenie oka */
   var Q = Y.q = { on: false, x: 0, y: 0, v: 0, d: 0, e: 0, c: 0, col: '#8fc4ff' };
   Y.sun = function (d, size, t, col) {
@@ -873,6 +907,9 @@ window.L = { VERSION: '27.1.1-719b9d', scenes: {} };
     var b = new B(), k, s, Y = S([255, 196, 70]), col = '#ffd24a';
     b.lathe(2, [[1.1, 0], [0.92, 0.3], [0.6, 0.36], [0.55, 0.66], [0.14, 0.66], [0.08, 0.52], [-0.08, 0.52], [-0.14, 0.66], [-0.55, 0.66], [-0.6, 0.4], [-1.05, 0.3], [-1.1, 0]], 6, [PALE, HULL, EDGE, HULL, DARK, Y, DARK, HULL, EDGE, DARK, DARK], [0, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0]);
     for (k = 0; k < 2; k++) { s = k ? 1 : -1; b.box(s * 1.08, 0, -0.1, 0.15, 0.2, 0.6, [DARK, HOT, EDGE, HULL, EDGE, HULL]); b.face([b.p(s * 0.6, 0.02, 0.2), b.p(s * 0.95, 0.02, 0.1), b.p(s * 0.95, 0.02, -0.4), b.p(s * 0.6, 0.02, -0.4)], EDGE); b.g.push([b.p(s * 1.08, 0, -0.74), 0.3, '#ff9a5a', -1]); }
+    /* cztery klapy na bebnie: rozchylaja sie, gdy Siewca wypuszcza mine */
+    for (k = 0; k < 4; k++) { var a = L.TAU * k / 4 + Math.PI / 4, d = [Math.cos(a) * 0.4, Math.sin(a) * 0.4, -0.16], q = [], j, c; for (j = -1; j <= 1; j += 2) { c = a + j * 0.6; q.push(b.p(Math.cos(c) * 0.84, Math.sin(c) * 0.84, 0.56, d), b.p(Math.cos(c) * 0.84, Math.sin(c) * 0.84, -0.6, d)); }
+      b.face([q[0], q[2], q[3], q[1]], k % 2 ? HULL : EDGE); b.l.push([q[0], q[2], col, 0.04]); } /* jedna plyta na klape: ten model rysuje iPhone 4s, a dokladne klapy sa w modelshq.js */
     b.g.push([b.p(0, 0, 1.05), 0.24, col, 1]); M.siewca = b.done();
   })();
   /* BASTION: krazownik, cztery plyty pancerza odslaniaja reaktor */
@@ -899,6 +936,29 @@ window.L = { VERSION: '27.1.1-719b9d', scenes: {} };
     }
     for (q = 0; q < 3; q++) { a = L.TAU * q / 3 + Math.PI / 2; c = Math.cos(a) * 0.56; s = Math.sin(a) * 0.56; b.box(c, s, -1.3, 0.13, 0.13, 0.42, [DARK, EDGE, HULL, P, HULL, P]); b.g.push([b.p(c, s, -1.76), 0.34, '#ff9a5a', -1]); }
     b.g.push([b.p(0, 0, 2.2), 0.16, col, 1], [b.p(0, 0, -1.65), 0.5, '#ff9a5a', -1]); M.zenit = b.done();
+  })();
+
+  /* HETMAN: okret dowodzenia. Zlota kratownica: posrodku blok z fioletowym rdzeniem, po bokach ramy i zastrzaly, na wysiegnikach dwie gondole.
+     Otwarcie pancerza rozsuwa klapy rdzenia i wypycha gondole na boki. */
+  B.prototype.slab = function (x0, y0, z0, x1, y1, z1, cols, emis, d) { /* klocek od naroznika do naroznika, z ruchem */
+    return this.solid([[x0, y0, z0], [x1, y0, z0], [x1, y1, z0], [x0, y1, z0], [x0, y0, z1], [x1, y0, z1], [x1, y1, z1], [x0, y1, z1]], [[0, 1, 2, 3], [4, 5, 6, 7], [0, 1, 5, 4], [3, 2, 6, 7], [0, 3, 7, 4], [1, 2, 6, 5]], cols, emis, d);
+  };
+  (function () {
+    var b = new B(), k, s, y, z, A = S([226, 168, 58]), A2 = S([176, 126, 42]), A3 = S([122, 86, 34]), R = S([206, 130, 255]), col = '#b98aff', GO = '#ffc858', d, g = [A3, A, A2, A, A3, A2], h = [A2, A, A3, A, A2, A2];
+    b.slab(-0.34, -0.36, -0.62, 0.34, 0.36, 0.3, [DARK, DARK, A3, A2, A2, A2]); b.slab(-0.2, -0.2, 0.2, 0.2, 0.2, 0.44, [DARK, R, R, R, R, R], [0, 1, 1, 1, 1, 1]);
+    b.slab(-0.46, 0.4, -0.5, 0.46, 0.5, 0.42, g); b.slab(-0.36, -0.5, -0.5, 0.36, -0.4, 0.42, g);
+    for (k = 0; k < 2; k++) {
+      s = k ? 1 : -1; d = [s * 0.3, 0, 0];
+      b.slab(s * 0.01, -0.34, 0.46, s * 0.3, 0.34, 0.54, g, null, [s * 0.26, 0, -0.04]); /* klapa rdzenia */
+      b.slab(s * 0.36, -0.44, -0.42, s * 0.5, 0.44, 0.48, h); b.slab(s * 0.7, -0.44, -0.4, s * 0.84, 0.44, 0.44, h);
+      for (y = -1; y <= 1; y += 2) b.slab(s * 0.5, y * 0.44, -0.36, s * 1.72, y * 0.35, 0.4, g);
+      b.slab(s * 1.64, -0.36, -0.36, s * 1.8, 0.36, 0.4, h);
+      for (z = -1; z <= 1; z += 2) for (y = -1; y <= 1; y += 2) b.l.push([b.p(s * 0.86, 0, z * 0.34), b.p(s * 1.62, y * 0.34, z * 0.34), GO, 0.05]);
+      b.slab(s * 1.3, -0.05, -0.1, s * 2.1, 0.05, 0.1, h, null, [s * 0.15, 0, 0]);
+      for (y = -1; y <= 1; y += 2) b.slab(s * 2.02, y * 0.34, -0.4, s * 2.6, y * 0.22, 0.4, g, null, d); b.slab(s * 2.02, -0.24, -0.4, s * 2.16, 0.24, 0.4, h, null, d); b.slab(s * 2.46, -0.24, -0.4, s * 2.6, 0.24, 0.4, h, null, d); b.slab(s * 2.17, -0.16, -0.24, s * 2.45, 0.16, 0.24, [DARK, R, DARK, DARK, DARK, DARK], [0, 1, 0, 0, 0, 0], d);
+      b.g.push([b.p(s * 2.31, 0, 0.3, d), 0.24, col, 1], [b.p(s * 2.31, 0, -0.46, d), 0.42, '#ff9a5a', -1]);
+    }
+    b.g.push([b.p(0, 0, 0.56), 0.3, col, 1], [b.p(0, 0, -0.72), 0.6, '#ff9a5a', -1]); M.hetman = b.done();
   })();
 
   /* stacja orbitalna: wieza, pierscien z doku i dwa skrzydla ogniw */
@@ -1058,6 +1118,19 @@ window.L = { VERSION: '27.1.1-719b9d', scenes: {} };
       b.nozzle(s * 1.1, 0, -0.64, 0.16, 0.2, HOT); b.g.push([b.p(s * 1.1, 0, -0.86), 0.36, '#ff9a5a', -1]); b.rod([s * 1.1, 0, 0.6], [s * 1.1, 0, 0.84], 0.03, STEEL);
     }
     b.nozzle(0, 0, -1.04, 0.24, 0.16, HOT); b.rod([0, 0.34, 0.8], [0, 0.72, 0.74], 0.022, STEEL); b.rod([-0.1, 0.62, 0.75], [0.1, 0.62, 0.75], 0.02, STEEL);
+    /* klapy pancerza: cztery wygiete plyty z gruboscia, na silownikach; otwarte odslaniaja komory z minami */
+    for (k = 0; k < 4; k++) {
+      a = TAU * k / 4 + Math.PI / 4; var d = [Math.cos(a) * 0.4, Math.sin(a) * 0.4, -0.16], Z = [0.72, 0.56, 0.2, -0.2, -0.6], R0 = [0.69, 0.77, 0.79, 0.79, 0.75], G = [], I = [], T = 4, j, m, h;
+      for (i = 0; i < 5; i++) { G.push([]); I.push([]); for (j = 0; j <= T; j++) { m = a + (j / T * 2 - 1) * 0.58; c = Math.cos(m); s = Math.sin(m); G[i].push(b.p(c * R0[i], s * R0[i], Z[i], d)); I[i].push(b.p(c * (R0[i] - 0.05), s * (R0[i] - 0.05), Z[i], d)); } }
+      for (i = 0; i < 4; i++) for (j = 0; j < T; j++) {
+        f = b.face([G[i][j], G[i][j + 1], G[i + 1][j + 1], G[i + 1][j]], i === 2 && j % 3 ? Y : (i + j) % 2 ? HULL : MID); b.out(f, [I[i][j], I[i][j + 1], I[i + 1][j], I[i + 1][j + 1]].concat(f.i)); h = L.rng(k * 31 + i * 7 + j + 3)();
+        if (i === 2 && j % 3) { b.plate(f, 0, 0.1, 1, 0.3, 0, PIT); b.plate(f, 0, 0.7, 1, 0.9, 0, PIT); } else if (i && h < 0.35) b.plate(f, 0.16, 0.16, 0.84, 0.84, 0.02, EDGE); else if (i && h < 0.55) { b.plate(f, 0.2, 0.2, 0.8, 0.36, 0, PIT); b.plate(f, 0.2, 0.5, 0.8, 0.66, 0, PIT); } else if (i && h < 0.7) b.plate(f, 0.3, 0.4, 0.7, 0.56, 0, AMB, true);
+        f = b.face([I[i][j], I[i][j + 1], I[i + 1][j + 1], I[i + 1][j]], DARK); b.out(f, [G[i][j], G[i][j + 1], G[i + 1][j], G[i + 1][j + 1]].concat(f.i));
+        if (!j) b.face([G[i][0], G[i + 1][0], I[i + 1][0], I[i][0]], EDGE); if (j === T - 1) b.face([G[i][T], G[i + 1][T], I[i + 1][T], I[i][T]], EDGE);
+        if (!i) b.face([G[0][j], G[0][j + 1], I[0][j + 1], I[0][j]], Y); if (i === 3) b.face([G[4][j], G[4][j + 1], I[4][j + 1], I[4][j]], EDGE);
+      }
+      c = Math.cos(a); s = Math.sin(a); b.rod([c * 0.5, s * 0.5, 0.06], [c * 0.72, s * 0.72, 0.16], 0.05, STEEL, false, [0, 0, 0], d); b.rod([c * 0.5, s * 0.5, -0.02], [c * 0.72, s * 0.72, -0.3], 0.04, MID, false, [0, 0, 0], d);
+    }
     b.g.push([b.p(0, 0, 1.14), 0.28, '#ffd24a', 1]); return b.skin(190);
   };
   /* ---------- BASTION ---------- */
@@ -1103,6 +1176,49 @@ window.L = { VERSION: '27.1.1-719b9d', scenes: {} };
       a += Math.PI / 3; c = Math.cos(a); s = Math.sin(a); b.rod([c * 0.36, s * 0.36, -1.2], [c * 0.78, s * 0.78, -1.5], 0.03, STEEL); b.rod([c * 0.13, s * 0.13, 1.7], [c * 0.26, s * 0.26, 1.42], 0.022, STEEL);
     }
     b.nozzle(0, 0, -1.6, 0.24, 0.16, HOT); b.g.push([b.p(0, 0, 2.28), 0.14, col, 1], [b.p(0, 0, -1.78), 0.5, '#ff9a5a', -1]); return b.skin(330);
+  };
+  /* ---------- HETMAN ---------- */
+  M.hetman.make = function () {
+    var b = new B(), i, k, s, y, z, f, n, d, h, A = S([212, 152, 52]), A1 = S([236, 188, 96]), A2 = S([124, 106, 96]), A3 = S([74, 68, 78]), K = S([44, 36, 44]), R = S([212, 140, 255]), R2 = S([244, 222, 255]), LI = S([255, 226, 150]), VI = S([190, 120, 255]), col = '#b98aff';
+    /* belka o przekroju szesciokata wzdluz osi x: promienie h (w pionie) i w (w glab) */
+    function bar(x0, x1, y, z, w, h, cols, d) { function q(x) { var o = [], m, a; for (m = 0; m < 6; m++) { a = TAU * m / 6; o.push([x, y + Math.sin(a) * h * 1.15, z + Math.cos(a) * w * 1.08]); } return o; } var f = b.f.length; b.loft([q(x0), q(x0 + (x1 - x0) * 0.35), q(x0 + (x1 - x0) * 0.65), q(x1)], cols || [A, A2, A, A3], null, d); return f; }
+    /* ramka: cztery scianki ze skosem, w srodku pusto; przod ma obwodke swiatla, gdy li */
+    function frame(x0, x1, hh, t, z0, z1, d, li, seed) {
+      var xa = Math.min(x0, x1), xb = Math.max(x0, x1), e = 0.03, f = b.f.length, O = [], I = [], m, j, q, zz = [z1, z1 - e, z0 + e, z0], g = [e, 0, 0, e];
+      for (m = 0; m < 4; m++) { O.push([[xa + g[m], -hh + g[m]], [xb - g[m], -hh + g[m]], [xb - g[m], hh - g[m]], [xa + g[m], hh - g[m]]].map(function (p) { return b.p(p[0], p[1], zz[m], d); })); I.push([[xa + t, -hh + t], [xb - t, -hh + t], [xb - t, hh - t], [xa + t, hh - t]].map(function (p) { return b.p(p[0], p[1], zz[m], d); })); }
+      for (j = 0; j < 4; j++) { m = (j + 1) % 4; for (q = 0; q < 3; q++) { var F = b.face([O[q][j], O[q][m], O[q + 1][m], O[q + 1][j]], q === 1 ? j % 2 ? A : A2 : A1); b.out(F, O[0].concat(O[3])); F = b.face([I[q][j], I[q][m], I[q + 1][m], I[q + 1][j]], q === 1 ? K : A3); b.out(F, I[0].concat(I[3])); F.o = -F.o; }
+        F = b.face([O[0][j], O[0][m], I[0][m], I[0][j]], A1); b.out(F, O[3]); if (li) b.plate(F, 0.16, 0.34, 0.84, 0.6, 0, li, true); else { b.plate(F, 0.1, 0.25, 0.42, 0.75, 0.012, A2); b.plate(F, 0.58, 0.25, 0.9, 0.75, 0.012, A2); } F = b.face([O[3][j], O[3][m], I[3][m], I[3][j]], A3); b.out(F, O[0]); }
+      return f;
+    }
+    function crust(f, seed) { var i, r = L.rng(seed), q, F, Z; for (i = f; i < b.f.length; i++) { F = b.f[i]; if (F.i.length !== 4 || F.e || !F.o || F.k) continue; Z = b.size(F); if (Z[0] < 0.1 || Z[1] < 0.07) continue; q = r(); if (q < 0.3) b.plate(F, 0.12, 0.14, 0.88, 0.86, 0.014, q < 0.15 ? A1 : A2, false, A3); else if (q < 0.48) { b.plate(F, 0.16, 0.2, 0.84, 0.8, 0, K); b.plate(F, 0.26, 0.34, 0.5, 0.66, 0.018, A2, false, A3); b.plate(F, 0.62, 0.36, 0.76, 0.62, 0, LI, true); } else if (q < 0.64) for (k2 = 0; k2 < 3; k2++) b.plate(F, 0.18 + k2 * 0.23, 0.18, 0.3 + k2 * 0.23, 0.82, 0, K); else if (q < 0.74) b.plate(F, 0.24, 0.4, 0.76, 0.56, 0, LI, true); } }
+    var k2;
+    /* blok dowodzenia: kadlub, rdzen w gniezdzie, plaski mostek na gorze i kil na dole */
+    function oct(w, h, z) { var c = 0.12; return [[-w, -h + c, z], [-w, h - c, z], [-w + c, h, z], [w - c, h, z], [w, h - c, z], [w, -h + c, z], [w - c, -h, z], [-w + c, -h, z]]; }
+    f = b.f.length; b.loft([oct(0.33, 0.37, 0.28), oct(0.35, 0.39, 0.2), oct(0.35, 0.39, -0.18), oct(0.34, 0.37, -0.5), oct(0.24, 0.28, -0.68)], [A2, A, A3, A]); crust(f, 5);
+    b.lathe(2, [[0.24, 0.31], [0.4, 0.3], [0.42, 0.26], [0.34, 0.24], [0.33, 0.2]], 16, [A3, A1, K, VI], [0, 0, 0, 1]); b.lathe(2, [[0.33, 0.2], [0.4, 0.18], [0.46, 0.12], [0.485, 0.05], [0.49, 0]], 16, [R, R, R2, R2], [1, 1, 1, 1]);
+    f = b.f.length; b.slab(-0.5, 0.42, -0.46, 0.5, 0.48, 0.44, [A2, A1, A3, A, A, A]); b.slab(-0.34, 0.48, -0.34, 0.34, 0.56, 0.3, [A3, A2, A3, A1, A2, A2]); for (i = 0; i < 6; i++) b.slab(-0.29 + i * 0.1, 0.5, 0.3, -0.21 + i * 0.1, 0.54, 0.306, [LI, LI, LI, LI, LI, LI], [0, 1, 0, 0, 0, 0]); b.slab(-0.38, -0.5, -0.44, 0.38, -0.41, 0.4, [A2, A, A3, A2, A2, A2]); b.slab(-0.14, -0.6, -0.3, 0.14, -0.5, 0.16, [A3, A2, K, A3, A2, A2]);
+    b.rod([0.1, 0.56, -0.1], [0.14, 0.94, -0.18], 0.022, STEEL); b.rod([0.05, 0.8, -0.15], [0.21, 0.8, -0.15], 0.016, STEEL); b.rod([-0.12, 0.56, 0.04], [-0.12, 0.72, 0.04], 0.03, A2); b.lathe(1, [[0.7, 0.02], [0.74, 0.09], [0.78, 0.12]], 8, [A1, A2], null, -0.12, 0, 0.04);
+    for (k = 0; k < 2; k++) {
+      s = k ? 1 : -1; d = [s * 0.3, 0, 0]; h = [s * 0.27, 0, -0.06];
+      /* klapa rdzenia: gruba, z zebrami */
+      f = b.f.length; b.loft([[[s * 0.005, -0.33, 0.5], [s * 0.005, 0.33, 0.5], [s * 0.005, 0.33, 0.56], [s * 0.005, -0.33, 0.56]], [[s * 0.2, -0.34, 0.5], [s * 0.2, 0.34, 0.5], [s * 0.2, 0.32, 0.58], [s * 0.2, -0.32, 0.58]], [[s * 0.33, -0.3, 0.46], [s * 0.33, 0.3, 0.46], [s * 0.33, 0.28, 0.53], [s * 0.33, -0.28, 0.53]]], [A3, A2, A1, A2], null, h); for (i = f; i < b.f.length; i++) if (b.f[i].i.length === 4 && b.f[i].o && (i - f) % 4 === 2) { b.plate(b.f[i], 0.1, 0.12, 0.9, 0.88, 0.012, A, false, A3); b.plate(b.f[i], 0.2, 0.44, 0.8, 0.56, 0.014, VI, true); }
+      /* dwie pionowe ramy przy bloku */
+      frame(s * 0.37, s * 0.68, 0.46, 0.09, -0.42, 0.46, null, null, 1); frame(s * 0.73, s * 0.86, 0.42, 0.04, -0.38, 0.42, null, null, 2);
+      for (i = 0; i < 4; i++) b.rod([s * 0.5, -0.3 + i * 0.2, -0.2], [s * 0.5, -0.3 + i * 0.2, 0.3], 0.07, i % 2 ? VI : A3, i % 2 === 1);
+      /* kratownica: cztery pasy, zastrzaly na krzyz, przewody w srodku */
+      for (y = -1; y <= 1; y += 2) { for (z = -1; z <= 1; z += 2) { f = bar(s * 0.84, s * 1.68, y * 0.36, z * 0.3, 0.07, 0.055); for (i = f; i < b.f.length; i++) if ((i - f) % 6 === (y > 0 ? 1 : 4) && b.f[i].i.length === 4) b.plate(b.f[i], 0.1, 0.24, 0.9, 0.76, 0.01, i % 3 ? A1 : A2, false, A3); } f = b.f.length; b.slab(s * 0.88, y * 0.38, -0.24, s * 1.64, y * 0.33, 0.24, [A3, A2, K, A2, A3, A3]); crust(f, 20 + k * 4 + y); }
+      for (z = -1; z <= 1; z += 2) { for (y = -1; y <= 1; y += 2) { b.rod([s * 0.88, 0, z * 0.3], [s * 1.26, y * 0.33, z * 0.3], 0.045, A1); b.rod([s * 1.26, y * 0.33, z * 0.3], [s * 1.64, 0, z * 0.3], 0.036, A2); } b.rod([s * 0.86, 0, z * 0.3], [s * 0.94, 0, z * 0.3], 0.11, A3); b.rod([s * 1.6, 0, z * 0.3], [s * 1.68, 0, z * 0.3], 0.1, A3); }
+      b.rod([s * 0.34, 0, -0.02], [s * 1.7, 0, -0.02], 0.13, A3); for (i = 0; i < 5; i++) b.rod([s * (0.95 + i * 0.16), 0, -0.02], [s * (1 + i * 0.16), 0, -0.02], 0.18, i % 2 ? A2 : VI, i % 2 === 0); b.rod([s * 0.86, 0.16, -0.12], [s * 1.68, 0.16, -0.12], 0.04, STEEL); b.rod([s * 0.86, -0.16, 0.08], [s * 1.68, -0.16, 0.08], 0.04, STEEL);
+      f = b.f.length; b.slab(s * 1.66, -0.4, -0.36, s * 1.82, 0.4, 0.38, [A2, A, A3, A1, A, A2]); crust(f, 40 + k); for (i = -1; i <= 1; i++) b.slab(s * 1.7, i * 0.2 - 0.05, 0.38, s * 1.78, i * 0.2 + 0.05, 0.386, [LI, LI, LI, LI, LI, LI], [0, 1, 0, 0, 0, 0]);
+      /* wysiegnik: tuleja na stale, tloczyska wysuwaja sie z gondola */
+      for (y = -1; y <= 1; y += 2) { b.rod([s * 1.8, y * 0.1, 0], [s * 1.94, y * 0.1, 0], 0.11, A3); b.rod([s * 1.72, y * 0.1, 0], [s * 2.06, y * 0.1, 0], 0.06, STEEL, false, [0, 0, 0], d); }
+      /* gondola: rama z emiterem i silnikiem */
+      f = frame(s * 2.04, s * 2.62, 0.33, 0.1, -0.44, 0.42, d, VI, 3); n = b.f.length; for (i = f; i < n; i++) if (b.f[i].i.length === 4 && !b.f[i].k && b.f[i].o) { z = b.size(b.f[i]); if (z[0] > 0.3 && z[1] > 0.3) { b.plate(b.f[i], 0.12, 0.2, 0.46, 0.8, 0.016, A2, false, A3); b.plate(b.f[i], 0.56, 0.24, 0.88, 0.5, 0, K); b.plate(b.f[i], 0.56, 0.6, 0.88, 0.74, 0, LI, true); } }
+      n = b.vv.length / 6; b.lathe(2, [[-0.4, 0.17], [-0.3, 0.2], [0.14, 0.2], [0.18, 0.15], [0.24, 0.13], [0.3, 0.06], [0.31, 0]], 12, [A3, K, A2, VI, R, R2], [0, 0, 0, 1, 1, 1], s * 2.33, 0, 0); for (i = n * 6; i < b.vv.length; i += 6) b.vv[i + 3] = d[0]; for (i = 0; i < 4; i++) { z = TAU * (i + 0.5) / 4; b.rod([s * 2.33 + Math.cos(z) * 0.18, Math.sin(z) * 0.18, 0], [s * 2.33 + Math.cos(z) * 0.3, Math.sin(z) * 0.3, 0], 0.05, A3, false, d); }
+      b.nozzle(s * 2.33, 0, -0.38, 0.19, 0.18, HOT, d); b.rod([s * 2.62, 0.2, -0.1], [s * 2.86, 0.26, -0.2], 0.02, STEEL, false, d); b.g.push([b.p(s * 2.33, 0, 0.36, d), 0.26, col, 1], [b.p(s * 2.33, 0, -0.6, d), 0.44, '#ff9a5a', -1], [b.p(s * 2.87, 0.26, -0.2, d), 0.08, '#ff5a5a', 0]);
+      b.nozzle(s * 0.14, 0.02, -0.66, 0.12, 0.16, HOT);
+    }
+    b.g.push([b.p(0, 0, 0.56), 0.34, col, 1], [b.p(0, 0.02, -0.84), 0.55, '#ff9a5a', -1]); return b.skin(105);
   };
   /* ---------- STACJA ---------- */
   M.stacja.make = function () {
@@ -1280,7 +1396,7 @@ window.L = { VERSION: '27.1.1-719b9d', scenes: {} };
 (function (L) {
   'use strict';
   var I = L.inp = { x: 0, y: 0, fire: false, boost: false, flare: false, map: false, pause: false, target: false, ok: false, back: false, nav: 0, mode: 'touch', steer: false };
-  var V = L.view, keys = {}, edges = {}, ptr = {}, stick = null, mouse = { x: 0, y: 0, on: false, l: false, r: false };
+  var V = L.view, keys = {}, edges = {}, ptr = {}, stick = null, mouse = { x: 0, y: 0, on: false, l: false, r: false }, canvas = null, freed = false;
   var pads = { fire: 0, boost: 0 }, padPrev = {};
   I.stick = null; I.taps = []; I.zones = []; I.flight = false; I.held = {};
 
@@ -1308,9 +1424,26 @@ window.L = { VERSION: '27.1.1-719b9d', scenes: {} };
     var p = ptr[id]; if (!p) return;
     delete ptr[id];
     if (p === stick) stick = null;
-    if (p.kind === 'ui') { var a = L.ui.hit(x, y); if (a && a === L.ui.hit(p.x0, p.y0)) L.ui.click(a); L.ui.press = null; }
+    if (p.kind === 'ui') { var a = L.ui.hit(x, y); if (a && a === L.ui.hit(p.x0, p.y0)) { if (a === 'full') { L.audio.play('ui'); FS.toggle(); } else L.ui.click(a); } L.ui.press = null; }
     L.audio.start();
   }
+  /* Pelny ekran na komputerze: kursor nie wyjezdza z gry. Przegladarka zgadza sie tylko prosto z klikniecia, dlatego przycisk 'full'
+     obsluguje up(), a nie klatka. W locie dochodzi zlapanie myszy (I.grab), zeby nie uciekla na drugi monitor ani na pasek menu. */
+  var FS = I.full = {
+    can: function () { var d = document; return !!(d.documentElement && (d.fullscreenEnabled || d.webkitFullscreenEnabled)) && !('ontouchstart' in window && navigator.standalone !== undefined); }, /* iPad: przeciagniecie palcem w dol zamyka pelny ekran, wiec tam go nie ma */
+    on: function () { return !!(document.fullscreenElement || document.webkitFullscreenElement); },
+    toggle: function () {
+      var d = document, e = d.documentElement, f = FS.on() ? d.exitFullscreen || d.webkitExitFullscreen : e.requestFullscreen || e.webkitRequestFullscreen, r; if (!f) return;
+      try { r = f.call(FS.on() ? d : e); if (r && r.then) r.then(null, function () {}); } catch (x) {}
+    }
+  };
+  function held() { return !!canvas && document.pointerLockElement === canvas; }
+  function wants() { return I.flight && !L.paused.on && L.opt.mouse && FS.on(); }
+  function grab() { var r; if (!canvas.requestPointerLock || held() || !wants()) return; try { r = canvas.requestPointerLock(); if (r && r.then) r.then(null, function () {}); } catch (x) {} }
+  I.grab = { on: held, off: function () { if (held()) { freed = true; document.exitPointerLock(); } },
+    draw: function () { var c, u = V.u; if (!held()) return; c = L.ctx; c.globalAlpha = 0.9; c.strokeStyle = '#d8f6ff'; c.lineWidth = 1.6 * u; c.beginPath(); c.arc(mouse.x, mouse.y, 6 * u, 0, L.TAU); c.stroke(); c.fillStyle = '#d8f6ff'; c.fillRect(mouse.x - u, mouse.y - u, 2 * u, 2 * u); c.globalAlpha = 1; } }; /* system chowa kursor, wiec gra rysuje wlasny */
+  function exits() { if (!FS.on() && L.playing && L.playing()) L.pause(); } /* Esc zamyka pelny ekran: gra staje */
+  function locks() { if (!held() && !freed && L.playing && L.playing() && FS.on()) L.pause(); freed = false; }
   I.reset = function () { keys = {}; ptr = {}; stick = null; mouse.l = mouse.r = false; edges = {}; };
 
   I.init = function (cv) {
@@ -1324,7 +1457,8 @@ window.L = { VERSION: '27.1.1-719b9d', scenes: {} };
         if (e.cancelable !== false) e.preventDefault();
       };
     }
-    var lastTouch = -9999;
+    var lastTouch = -9999; canvas = cv;
+    document.addEventListener('fullscreenchange', exits, false); document.addEventListener('webkitfullscreenchange', exits, false); document.addEventListener('pointerlockchange', locks, false);
     cv.addEventListener('touchstart', t(down), o);
     cv.addEventListener('touchmove', t(move), o);
     cv.addEventListener('touchend', t(up), o);
@@ -1333,21 +1467,21 @@ window.L = { VERSION: '27.1.1-719b9d', scenes: {} };
     document.addEventListener('gesturestart', function (e) { e.preventDefault(); }, o);
     cv.addEventListener('mousedown', function (e) {
       if (L.now() - lastTouch < 900) return;
-      I.mode = 'mouse'; mouse.x = e.clientX; mouse.y = e.clientY;
+      I.mode = 'mouse'; if (!held()) { mouse.x = e.clientX; mouse.y = e.clientY; }
       if (e.button === 2) { mouse.r = true; edge('flare'); } else {
-        var onUi = L.ui.hit(e.clientX, e.clientY); down('m', e.clientX, e.clientY, false);
-        if (!onUi) mouse.l = true;
+        var onUi = L.ui.hit(mouse.x, mouse.y); down('m', mouse.x, mouse.y, false);
+        if (!onUi) { mouse.l = true; grab(); }
       }
       e.preventDefault();
     }, false);
     window.addEventListener('mousemove', function (e) {
       if (L.now() - lastTouch < 900) return;
-      var d = Math.abs(e.clientX - mouse.x) + Math.abs(e.clientY - mouse.y);
-      mouse.x = e.clientX; mouse.y = e.clientY;
+      var h = held(), nx = h ? L.clamp(mouse.x + (e.movementX || 0), 0, V.W) : e.clientX, ny = h ? L.clamp(mouse.y + (e.movementY || 0), 0, V.H) : e.clientY, d = Math.abs(nx - mouse.x) + Math.abs(ny - mouse.y);
+      mouse.x = nx; mouse.y = ny;
       if (d > 2) { mouse.on = true; if (I.mode !== 'mouse' && d > 5) I.mode = 'mouse'; }
-      move('m', e.clientX, e.clientY); L.ui.hover(e.clientX, e.clientY);
+      move('m', nx, ny); L.ui.hover(nx, ny);
     }, false);
-    window.addEventListener('mouseup', function (e) { if (e.button === 2) mouse.r = false; else { mouse.l = false; up('m', e.clientX, e.clientY); } }, false);
+    window.addEventListener('mouseup', function (e) { if (e.button === 2) mouse.r = false; else { mouse.l = false; up('m', held() ? mouse.x : e.clientX, held() ? mouse.y : e.clientY); } }, false);
     cv.addEventListener('contextmenu', function (e) { e.preventDefault(); }, false);
     window.addEventListener('keydown', function (e) {
       var k = e.keyCode; if (e.metaKey || e.ctrlKey || e.altKey) return;
@@ -1379,6 +1513,7 @@ window.L = { VERSION: '27.1.1-719b9d', scenes: {} };
 
   /* wolane raz na klatke, przed logika sceny */
   I.update = function () {
+    if (held() && !wants()) I.grab.off();
     var x = 0, y = 0, fire = false, boost = false, k, g, r, d, i, heldFire = false, heldBoost = false;
     if (stick) {
       r = 46 * V.u; x = (stick.x - stick.x0) / r; y = (stick.y - stick.y0) / r; d = Math.sqrt(x * x + y * y);
@@ -1432,6 +1567,7 @@ window.L = { VERSION: '27.1.1-719b9d', scenes: {} };
     play: ['NOWA GRA', 'NEW GAME'], cont: ['KONTYNUUJ', 'CONTINUE'], settings: ['USTAWIENIA', 'SETTINGS'], help: ['JAK GRAĆ', 'HOW TO PLAY'],
     diff0: ['Rekrut', 'Cadet'], diff1: ['Pilot', 'Pilot'], diff2: ['Weteran', 'Veteran'], diff: ['Poziom', 'Level'],
     back: ['WRÓĆ', 'BACK'], music: ['Muzyka', 'Music'], sfx: ['Efekty', 'Effects'], invert: ['Odwróć pion', 'Invert vertical'], assist: ['Pomoc w celowaniu', 'Aim assist'],
+    prep: ['Przygotowuję lot', 'Preparing the flight'], engine: ['Rysowanie', 'Renderer'], e_auto: ['Auto', 'Auto'], e_webgl: ['WebGL', 'WebGL'], e_canvas: ['Canvas', 'Canvas (legacy)'],
     quality: ['Grafika', 'Graphics'], q_1: ['Auto', 'Auto'], q0: ['Oszczędna', 'Saver'], q1: ['Niska', 'Low'], q2: ['Średnia', 'Medium'], q3: ['Wysoka', 'High'], lang: ['Język', 'Language'], mouse: ['Sterowanie myszą', 'Mouse steering'],
     on: ['TAK', 'ON'], off: ['NIE', 'OFF'], offline: ['Gotowe do gry bez internetu', 'Ready to play offline'], offlineWait: ['Zapisuję grę na urządzeniu…', 'Saving the game to this device…'], updLoad: ['Pobieram nową wersję', 'Downloading the new version'], updInst: ['Instaluję nową wersję…', 'Installing the new version…'], updFail: ['Aktualizacja przerwana. Spróbuję później', 'Update interrupted. I will try again later'], updDone: ['Zaktualizowano do wersji', 'Updated to version'],
     raidCurl: ['Baza zwija się w tunel!', 'The base is curling into a tunnel!'], updReady: ['NOWA WERSJA GOTOWA', 'NEW VERSION READY'], updAsk: ['Uruchom grę ponownie, żeby w nią zagrać. Zapis zostaje.', 'Restart the game to play it. Your save is kept.'], updGo: ['URUCHOM PONOWNIE', 'RESTART NOW'], updNew: ['NOWA WERSJA: RESTART', 'NEW VERSION: RESTART'], updLater: ['PÓŹNIEJ', 'LATER'],
@@ -1444,14 +1580,28 @@ window.L = { VERSION: '27.1.1-719b9d', scenes: {} };
     jump: ['SKOK', 'JUMP'], drift: ['DRYF', 'DRIFT'], dimB: ['ZACIEMNIJ', 'BLACKOUT'], litB: ['WŁĄCZ PRĄD', 'POWER UP'], dock: ['DOKUJ', 'DOCK'], raid: ['NALOT', 'RAID'], cockpit: ['KABINA', 'COCKPIT'], map: ['MAPA', 'MAP'], here: ['Jesteś tutaj', 'You are here'], cost: ['Energia', 'Energy'],
     threatNone: ['Spokój', 'All quiet'], threatEta: ['Eskadra za', 'Squadron in'], threatNow: ['BOMBARDOWANIE MIAST', 'CITIES UNDER FIRE'], dimmed: ['Zaciemniona: niewidoczna dla czujników, ale miasta słabną', 'Blacked out: hidden from sensors, but cities weaken'], dark: ['Miasta zniszczone', 'Cities destroyed'], lost: ['Zniszczona', 'Destroyed'], guards: ['Eskorta', 'Escort'], burnt: ['Zniszczona', 'Destroyed'], raidReady: ['Bez eskorty: można atakować', 'No escort: ready to strike'], queenHere: ['OKRĘT FLAGOWY ZENIT', 'FLAGSHIP ZENITH'], safeDock: ['Energia, torpedy i naprawa', 'Energy, torpedoes and repairs'], sec: ['s', 's'],
     e_launch: ['Eskadra leci na cel:', 'Squadron inbound:'], e_arrive: ['Atak na cel:', 'Under attack:'], e_dark: ['Stracone miasto:', 'City lost:'], e_wdark: ['Planeta stracona:', 'Planet lost:'], e_dock: ['Utracona:', 'Lost:'], e_nest: ['Baza zniszczona!', 'Base destroyed!'], e_clear: ['Eskadra rozbita:', 'Squadron broken:'], e_queen: ['Nadlatuje okręt flagowy Zenit!', 'Flagship Zenith inbound!'], e_guard: ['Eskorta rozbita. Atakuj bazę!', 'Escort down. Strike the base!'],
-    fixing: ['ODBUDOWA MIAST', 'REBUILDING'], fixingMap: ['Spokój, miasta się odbudowują', 'All quiet, cities are rebuilding'], st1: ['ETAP 1: OSŁONA', 'STAGE 1: ESCORT'], st2: ['ETAP 2: BASTION', 'STAGE 2: BASTION'], stage2: ['Bastion schodzi nad miasto!', 'Bastion moving in on a city!'], shut: ['Pancerz zamknięty. Otworzy się, gdy Bastion zacznie palić miasto', 'Armour closed. It opens when the Bastion burns a city'], beamCut: ['Promień przerwany!', 'Beam interrupted!'], opened: ['PANCERZ OTWARTY', 'ARMOUR OPEN'],
+    fixing: ['ODBUDOWA MIAST', 'REBUILDING'], fixingMap: ['Spokój, miasta się odbudowują', 'All quiet, cities are rebuilding'], st1: ['ETAP 1: OSŁONA', 'STAGE 1: ESCORT'], st2: ['ETAP 2: BASTION', 'STAGE 2: BASTION'], st2n: ['ETAP 2: BASTIONY ×#', 'STAGE 2: BASTIONS ×#'], wave: ['FALA # Z @', 'WAVE # OF @'], stage2: ['Bastion schodzi nad miasto!', 'Bastion moving in on a city!'], shut: ['Pancerz zamknięty. Otworzy się, gdy Bastion zacznie palić miasto', 'Armour closed. It opens when the Bastion burns a city'], sow: ['Siewca otwiera pancerz, gdy zrzuca minę', 'The Sower opens its armour to drop a mine'], beamCut: ['Promień przerwany!', 'Beam interrupted!'], opened: ['PANCERZ OTWARTY', 'ARMOUR OPEN'],
+    void: ['Pusta przestrzeń', 'Open space'], squad: ['Eskadra Wektora', 'Vector squadron'], inter: ['PRZECHWYĆ', 'INTERCEPT'], sqTo: ['Leci na cel:', 'Inbound to:'], sqN: ['Statki:', 'Ships:'], sqCmd: [' + Hetman', ' + Hetman'], meetNow: ['ESKADRA ZATRZYMANA', 'SQUADRON HELD'],
+    e_meet: ['Zniszcz Bastion, zanim wypuści fale!', 'Kill the Bastion before it launches!'], e_meet0: ['Eskadra przechwycona', 'Squadron intercepted'], e_cmd: ['OKRĘT DOWODZENIA HETMAN!', 'COMMAND SHIP HETMAN!'], cmdHop: ['Hetman odskoczył!', 'Hetman jumped clear!'], cmdRun: ['Hetman ucieka i zostawia eskortę!', 'Hetman runs and leaves an escort!'],
+    e_cmdDead: ['Hetman zniszczony! Atak opóźniony', 'Hetman destroyed! Attack delayed'],
+    e_late: ['Eskadra była szybsza. Broń planety!', 'The squadron was faster. Defend the planet!'], e_gone: ['Eskadra poleciała dalej', 'The squadron has moved on'], wirCut: ['Spirala przerwana!', 'Spiral interrupted!'], h_inter: ['Dotknij lecącej eskadry, żeby ją przechwycić', 'Tap a squadron in flight to intercept it'],
     clear: ['SEKTOR CZYSTY', 'SECTOR CLEAR'], overheat: ['PRZEGRZANIE', 'OVERHEATED'], noflare: ['Brak torped', 'No torpedoes'], charge: ['ŁADUJĘ NAPĘD SKOKOWY', 'CHARGING JUMP DRIVE'], noOil: ['Za mało energii', 'Not enough energy'], lowOil: ['Mało energii', 'Low energy'], closed: ['PANCERZ ZAMKNIĘTY', 'ARMOUR CLOSED'],
+    tv: ['Obraz TV', 'TV picture'], full: ['Pełny ekran', 'Full screen'],
+    fUnit: ['m', 'm'], fTrack: ['NAMIERZONY', 'TRACKING'], fOpen: ['PANCERZ OTWARTY', 'ARMOUR OPEN'], fShut: ['PANCERZ ZAMKNIĘTY', 'ARMOUR CLOSED'], fScan: ['NASŁUCH', 'LISTENING'], fAlien: ['OBCY SYGNAŁ', 'ALIEN SIGNAL'], fBase: ['DOWÓDZTWO', 'COMMAND'], fNo: ['BRAK SYGNAŁU', 'NO SIGNAL'],
+    fc0: ['Tu Tarnin. Trzymaj linię.', 'Tarnin here. Hold the line.'], fc1: ['Słabo cię słychać. Powtórz.', 'You are breaking up. Say again.'], fc2: ['Miasta widzą twoje światła.', 'The cities can see your lights.'], fc3: ['Wektor zagłusza nasz kanał.', 'Vector is jamming our channel.'], fc4: ['Dok trzyma dla ciebie miejsce.', 'The dock is holding a berth.'], fc5: ['Zegary znów się rozjechały.', 'The clocks are drifting again.'],
+    abT0: ['SKĄD SIĘ WZIĘŁA', 'WHERE IT CAME FROM'], abT1: ['WERSJA NA ZX SPECTRUM', 'THE ZX SPECTRUM VERSION'], abT2: ['JAK SIĘ W NIĄ GRAŁO', 'HOW IT PLAYED'], abT3: ['CO MAMY INNEGO', 'WHAT WE DO DIFFERENTLY'],
+    ab0: ['Pierwsze Star Raiders napisał Doug Neubauer. Wyszło w 1980 roku na komputery Atari.\n\nDruga część z 1986 roku zaczynała jako gra do filmu „The Last Starfighter”. Związek z filmem się skończył, a gra dostała nazwę Star Raiders II. Programowali ją Gary Stark i Bruce Poehlman, dźwięk zrobił Robert Vieira.\n\nInną drugą część pisał Aric Wilmunder. Porzucono ją w 1984 roku, a jej kod pokazano dopiero w 2015.', 'Doug Neubauer wrote the first Star Raiders. It came out in 1980 for Atari computers.\n\nThe 1986 sequel began as a tie-in with the film The Last Starfighter. The link to the film ended and the game was named Star Raiders II. Gary Stark and Bruce Poehlman programmed it, with sound by Robert Vieira.\n\nAric Wilmunder had been writing a different sequel. It was shelved in 1984, and its code was only shown in 2015.'],
+    ab1: ['Na ZX Spectrum grę wydało w 1987 roku Electric Dreams.\n\nPisma nie mogły się zgodzić. Crash dał jej 52%, Your Sinclair 8 na 10, a Sinclair User 5 gwiazdek na 5.\n\nSpectrum miał 256 na 192 punkty i tylko dwa kolory w każdym polu 8 na 8. Mimo to zmieściły się tam planety, miasta i cały kokpit.', 'Electric Dreams released the ZX Spectrum version in 1987.\n\nThe magazines could not agree. Crash gave it 52%, Your Sinclair 8 out of 10 and Sinclair User 5 stars out of 5.\n\nThe Spectrum had 256 by 192 pixels and only two colours in each 8 by 8 cell. It still fitted planets, cities and a whole cockpit.'],
+    ab2: ['Broniło się miast na planetach. Najpierw myśliwce po 100 punktów, potem niszczyciele po 500. Niszczyciel palił miasto promieniem i wtedy opuszczał osłony: to był moment na strzał.\n\nW pobliżu czaił się okręt dowodzenia, wart 5000.\n\nMapa układu służyła do skoków, stacja do tankowania i napraw, a bazy wroga niszczyło się na powierzchni jego planet.', 'You defended cities on planets. Fighters came first, worth 100 points, then destroyers worth 500. A destroyer burned a city with its beam and dropped its shields to do it: that was the time to shoot.\n\nA command ship lurked nearby, worth 5000.\n\nYou warped from the system chart, refuelled and repaired at a station, and destroyed enemy bases on the surface of their planets.'],
+    ab3: ['Metronom cofa czas. Po zwycięstwie budzisz się w kolejnej, trudniejszej wersji świata.\n\nTarnin, Wektor, statki i cała fabuła są nasze.\n\nCiężkie okręty naprawdę rozchylają pancerz, a Hetman ucieka i skacze, gdy siedzisz mu na ogonie.\n\nBaza wroga zwija się w tunel, z którego trzeba uciec.\n\nGra działa na dotyk, klawisze, mysz i pad, także bez internetu.', 'The Metronome turns back time. After a victory you wake up in another, harder version of the world.\n\nTarnin, Vector, the ships and the whole story are ours.\n\nHeavy ships really do open their armour, and the Hetman runs and jumps when you sit on its tail.\n\nThe enemy base curls into a tunnel that you have to escape.\n\nIt plays by touch, keys, mouse or gamepad, and without the internet.'],
+    abC0: ['Star Raiders II na Atari: okręt dowodzenia', 'Star Raiders II on Atari: the command ship'], abC1: ['Gra na ZX Spectrum. Film: vallium, YouTube', 'The ZX Spectrum game. Video: vallium, YouTube'], abC2: ['Gra na Atari. Film: TechZonk, YouTube', 'The Atari game. Video: TechZonk, YouTube'], abC3: ['Hetman, okręt dowodzenia z Kordonu', 'The Hetman, Kordon\'s command ship'],
+    abNet: ['Tu jest film z oryginalnej gry. Potrzebuje internetu i nowszej przeglądarki.', 'The original game on video goes here. It needs the internet and a newer browser.'], abShots: ['Zrzuty z gry', 'Screenshots'], abFilm: ['Film w YouTube', 'Video on YouTube'], abShotsP: ['Zrzuty', 'Shots'], abFilmP: ['Film', 'Video'],
     s0: ['CZUJNIKI', 'SENSORS'], s1: ['LASER', 'LASER'], s2: ['NAPĘD', 'DRIVE'],
     sys0: ['Radar uszkodzony', 'Radar damaged'], sys1: ['Laser uszkodzony', 'Laser damaged'], sys2: ['Napęd uszkodzony', 'Drive damaged'],
-    m_grot: ['Grot', 'Dart'], m_widmo: ['Widmo', 'Wraith'], m_bastion: ['Bastion', 'Bastion'], m_siewca: ['Siewca min', 'Mine Sower'], m_zenit: ['Zenit', 'Zenith'],
+    m_grot: ['Grot', 'Dart'], m_widmo: ['Widmo', 'Wraith'], m_bastion: ['Bastion', 'Bastion'], m_siewca: ['Siewca min', 'Mine Sower'], m_zenit: ['Zenit', 'Zenith'], m_hetman: ['Hetman', 'Hetman'],
     tunnel: ['Utrzymaj kurs w pierścieniu', 'Hold course inside the ring'], accuracy: ['Celność skoku', 'Jump accuracy'], surprise: ['Zaskoczenie!', 'Ambush!'],
     docking: ['Uzupełnianie', 'Resupplying'], depart: ['ODLEĆ', 'DEPART'], ready: ['Gotowe do drogi', 'Ready to go'],
-    cocoons: ['REAKTORY', 'REACTORS'], raidTip: ['Zrzucaj bomby na reaktory', 'Drop bombs on the reactors'], raidOut: ['Rdzeń bazy wybucha!', 'Base core going critical!'], run: ['UCIEKAJ!', 'GET OUT!'], boomT: ['BAZA ZNISZCZONA', 'BASE DESTROYED'], abort: ['ODWRÓT', 'RETREAT'],
+    cocoons: ['REAKTORY', 'REACTORS'], raidTip: ['Zrzucaj bomby na reaktory', 'Drop bombs on the reactors'], raidOut: ['Rdzeń bazy wybucha!', 'Base core going critical!'], run: ['UCIEKAJ!', 'GET OUT!'], raidTurbo: ['DOPALACZE! Lecimy do wylotu!', 'AFTERBURNERS! Heading for the exit!'], boomT: ['BAZA ZNISZCZONA', 'BASE DESTROYED'], abort: ['ODWRÓT', 'RETREAT'],
     died: ['Statek stracony', 'Ship lost'], respawn: ['Ruszasz kolejnym statkiem', 'You take the next ship'],
     won: ['ZWYCIĘSTWO', 'VICTORY'], wonSub: ['Wszystkie bazy Wektora zniszczone. Ten Tarnin jest ocalony.', 'Every Vector base is destroyed. This Tarnin is saved.'], lostT: ['KLĘSKA', 'DEFEAT'], lostShips: ['Kordon stracił ostatni myśliwiec', 'The cordon lost its last fighter'], lostDark: ['Padło ostatnie miasto', 'The last city has fallen'], again: ['JESZCZE RAZ', 'TRY AGAIN'], choose: ['Wybierz ulepszenie', 'Choose an upgrade'], bonus: ['Premia za miasta', 'City bonus'], kills: ['Zestrzelenia', 'Kills'], fin: ['Zenit zniszczony, ostatnia baza padła. Metronom zamilkł.', 'Zenith is destroyed and the last base has fallen. The Metronome is silent.'], record: ['Nowy rekord!', 'New best!'],
     /* fabula: Metronom i kolejne wersje Tarninu (story.js); | dzieli kwestie */
@@ -1517,10 +1667,11 @@ window.L = { VERSION: '27.1.1-719b9d', scenes: {} };
     h_steer_t: ['Przeciągnij lewym kciukiem, żeby sterować', 'Drag with your left thumb to steer'], h_steer_k: ['Steruj strzałkami lub WASD', 'Steer with the arrows or WASD'], h_steer_m: ['Steruj myszą', 'Steer with the mouse'], h_steer_p: ['Steruj lewą gałką', 'Steer with the left stick'],
     h_fire_t: ['Przytrzymaj LASER. Celuj w jasny romb przed wrogiem', 'Hold LASER. Aim at the bright diamond ahead of the enemy'], h_fire_k: ['Spacja strzela. Celuj w jasny romb przed wrogiem', 'Space fires. Aim at the bright diamond ahead of the enemy'], h_fire_m: ['Lewy przycisk strzela. Celuj w romb przed wrogiem', 'Left button fires. Aim at the diamond ahead of the enemy'], h_fire_p: ['A lub RT strzela. Celuj w romb przed wrogiem', 'A or RT fires. Aim at the diamond ahead of the enemy'],
     h_flare_t: ['TORPEDA ściąga wrogów, a potem wybucha', 'TORPEDO draws enemies in, then detonates'], h_flare_k: ['F: torpeda. Ściąga wrogów, a potem wybucha', 'F: torpedo. Draws enemies in, then detonates'], h_flare_m: ['Prawy przycisk: torpeda. Ściąga wrogów i wybucha', 'Right button: torpedo. Draws enemies in, then detonates'], h_flare_p: ['X lub RB: torpeda. Ściąga wrogów, a potem wybucha', 'X or RB: torpedo. Draws enemies in, then detonates'],
+    h_cmd1: ['Pancerz zamknięty: leć za nim i omijaj pociski', 'Armour closed: chase it and dodge the shots'], h_cmd2: ['Pancerz otwarty: strzelaj!', 'Armour open: fire!'],
     h_siege: ['Leć do Bastionu. Otworzy pancerz, gdy zacznie palić miasto', 'Fly to the Bastion. Its armour opens when it starts burning a city'],
     h_map: ['Wybierz cel i naciśnij SKOK. Czas płynie także na mapie', 'Pick a target and press JUMP. Time keeps flowing on the map'], h_nest: ['Zniszcz bazę, żeby eskadry przestały startować', 'Destroy the base to stop the squadrons'],
-    helpT: ['Cel: zniszcz wszystkie bazy Wektora, zanim padną miasta.\n\nMAPA: eskadry lecą do planet i bombardują miasta. Skacz tam, gdzie trzeba pomocy. Planetę możesz ZACIEMNIĆ: wróg zwykle ją ominie, ale miasta słabną i nie dają energii.\n\nWALKA: laser się grzeje, więc strzelaj seriami. Torpeda ściąga wrogów i wybucha.\n\nOBRONA PLANETY: najpierw strąć myśliwce. Potem Bastion schodzi nad miasto i pali je promieniem. Tylko wtedy ma otwarty pancerz. Strzelaj w niego albo przerwij promień torpedą. Nie zwlekaj: zniecierpliwiony zacznie przy żywej osłonie. Gdy odlecą, uszkodzone miasta się odbudują. Zniszczone wrócą dopiero w następnej misji.\n\nBAZA: rozbij eskortę, potem zrzucaj bomby na reaktory. Wybuch reaktora niszczy też pobliskie wieże. Po ostatnim uciekaj, zanim baza się rozpadnie.\n\nSTACJA: energia, torpedy i naprawa.\n\nMETRONOM: umysł, który kieruje Wektorem. Gdy padnie ostatnia baza, ta wersja Tarninu jest ocalona, a on cofa czas i rzuca cię do trudniejszej. Ulepszenia lecą z tobą.', 'Goal: destroy every Vector base before the cities fall.\n\nMAP: squadrons fly to planets and bomb their cities. Jump to where you are needed. You can BLACK OUT a planet: the enemy usually passes it by, but its cities weaken and give no energy.\n\nCOMBAT: the laser heats up, so fire in bursts. A torpedo draws enemies in and detonates.\n\nPLANET DEFENCE: shoot down the fighters first. Then the Bastion moves in over a city and burns it with a beam. Only then is its armour open. Shoot it, or cut the beam with a torpedo. Do not stall: an impatient Bastion starts while its escort is still alive. Once they are gone, damaged cities rebuild. Destroyed ones return only in the next mission.\n\nBASE: break the escort, then drop bombs on the reactors. An exploding reactor takes nearby turrets with it. After the last one, get out before the base breaks apart.\n\nSTATION: energy, torpedoes and repairs.\n\nTHE METRONOME: the mind that commands Vector. When the last base falls, that version of Tarnin is saved, and the Metronome turns back time and throws you into a harder one. Your upgrades come with you.'],
-    helpK: ['Klawiatura: strzałki/WASD, spacja laser, F torpeda, Shift ciąg, M mapa, T cel, P pauza.\nPad: gałka, A/RT laser, X/RB torpeda, LT ciąg, Y mapa, Start pauza.', 'Keyboard: arrows/WASD, Space laser, F torpedo, Shift thrust, M map, T target, P pause.\nGamepad: stick, A/RT laser, X/RB torpedo, LT thrust, Y map, Start pause.'],
+    helpT: ['Cel: zniszcz wszystkie bazy Wektora, zanim padną miasta.\n\nMAPA: eskadry lecą do planet i bombardują miasta. Skacz tam, gdzie trzeba pomocy. Planetę możesz ZACIEMNIĆ: wróg zwykle ją ominie, ale miasta słabną i nie dają energii.\n\nWALKA: laser się grzeje, więc strzelaj seriami. Torpeda ściąga wrogów i wybucha. Gdy podlecisz za blisko, statek odskakuje na dopalaczu przed Twój dziób: nie skręcaj za nim, celuj.\n\nOBRONA PLANETY: najpierw strąć myśliwce. Bastion czeka wysoko i dosyła kolejne fale. Gdy się skończą, schodzi nad miasto i pali je promieniem. Tylko wtedy ma otwarty pancerz. Strzelaj w niego albo przerwij promień torpedą. Nie zwlekaj: zniecierpliwiony zacznie przy żywej osłonie. Gdy odlecą, uszkodzone miasta się odbudują. Zniszczone wrócą dopiero w następnej misji.\n\nPRZECHWYCENIE: na mapie wybierz eskadrę w locie i zatrzymaj ją, zanim doleci do planety. Zniszcz Bastion, a jego fale przepadną. Potem zjawia się HETMAN, okręt dowodzenia. Trzyma dystans, ucieka i odskakuje, więc leć za nim i nie wchodź mu na kadłub. Gdy otwiera pancerz, zwalnia: wtedy strzelaj. Torpeda otwiera pancerz od razu i przerywa jego spiralę. Bez niego Wektor później wysyła następną eskadrę. Możesz też odlecieć.\n\nBAZA: rozbij eskortę, potem zrzucaj bomby na reaktory. Wybuch reaktora niszczy też pobliskie wieże. Po ostatnim uciekaj, zanim baza się rozpadnie.\n\nSTACJA: energia, torpedy i naprawa.\n\nMETRONOM: umysł, który kieruje Wektorem. Gdy padnie ostatnia baza, ta wersja Tarninu jest ocalona, a on cofa czas i rzuca cię do trudniejszej. Ulepszenia lecą z tobą.', 'Goal: destroy every Vector base before the cities fall.\n\nMAP: squadrons fly to planets and bomb their cities. Jump to where you are needed. You can BLACK OUT a planet: the enemy usually passes it by, but its cities weaken and give no energy.\n\nCOMBAT: the laser heats up, so fire in bursts. A torpedo draws enemies in and detonates. Get too close and a ship jumps ahead of your nose on its afterburner: do not turn after it, aim.\n\nPLANET DEFENCE: shoot down the fighters first. The Bastion waits high above and launches more waves. When they run out, it moves in over a city and burns it with a beam. Only then is its armour open. Shoot it, or cut the beam with a torpedo. Do not stall: an impatient Bastion starts while its escort is still alive. Once they are gone, damaged cities rebuild. Destroyed ones return only in the next mission.\n\nINTERCEPTION: on the map, pick a squadron in flight and stop it before it reaches the planet. Destroy the Bastion and its waves are lost. Then HETMAN, the command ship, arrives. It keeps its distance, runs and jumps clear, so chase it and do not fly into its hull. When its armour opens it slows down: that is when to fire. A torpedo opens the armour at once and cuts its spiral. Without it, Vector sends the next squadron later. You can also fly away.\n\nBASE: break the escort, then drop bombs on the reactors. An exploding reactor takes nearby turrets with it. After the last one, get out before the base breaks apart.\n\nSTATION: energy, torpedoes and repairs.\n\nTHE METRONOME: the mind that commands Vector. When the last base falls, that version of Tarnin is saved, and the Metronome turns back time and throws you into a harder one. Your upgrades come with you.'],
+    helpK: ['Klawiatura: strzałki/WASD, spacja laser, F torpeda, Shift ciąg, M mapa, T cel, P pauza.\nMysz: ruch steruje, lewy laser, prawy torpeda. Na pełnym ekranie kursor nie ucieka z gry; Esc go zwalnia i zatrzymuje lot.\nPad: gałka, A/RT laser, X/RB torpeda, LT ciąg, Y mapa, Start pauza.', 'Keyboard: arrows/WASD, Space laser, F torpedo, Shift thrust, M map, T target, P pause.\nMouse: move to steer, left laser, right torpedo. In full screen the cursor stays in the game; Esc frees it and pauses the flight.\nGamepad: stick, A/RT laser, X/RB torpedo, LT thrust, Y map, Start pause.'],
     install: ['iPhone/iPad: Udostępnij → Do ekranu początkowego', 'iPhone/iPad: Share → Add to Home Screen'], toMap: ['Otwórz MAPĘ', 'Open the MAP']
   };
   L.t = function (k) { var e = D[k]; return e ? e[L.opt.lang === 'en' ? 1 : 0] : k; };
@@ -1572,16 +1723,23 @@ window.L = { VERSION: '27.1.1-719b9d', scenes: {} };
       if (b.t === 'base') { o.k = 'baza'; o.name = 'n'; o.num = ++ni; o.stage = 0; o.guards = X.squad(2.2 + n * 1.3, n, 4 + Math.min(2, n >> 1)); o.left = o.total = 6 + Math.min(n, 6); }
       nodes.push(o);
     }
-    S.night = n; S.nodes = nodes; S.swarms = []; S.time = 0; S.phase = 'play'; S.spawnT = n === 1 ? 20 : 5; S.loc = 0; S.wait = null;
+    S.night = n; S.nodes = nodes; S.swarms = []; S.time = 0; S.phase = 'play'; S.spawnT = n === 1 ? 20 : 5; S.loc = 0; S.meet = null; S.wait = null;
     S.oil = X.max('oil'); S.shield = X.max('shield'); S.hull = X.max('hull'); S.flares = X.max('flares'); S.sys = [100, 100, 100];
     if (n === 1) { /* pierwsza noc zaczyna sie od malej potyczki, ktora uczy walki */
-      S.swarms.push({ id: S.id++, to: 0, x: 0, y: 0, at: 0, units: ['grot', 'grot', 'bastion'], re: 0 });
+      S.swarms.push({ id: S.id++, to: 0, x: 0, y: 0, at: 0, units: ['grot', 'grot', 'bastion'], waves: [['grot', 'grot']], re: 0 });
     }
     X.events.length = 0;
   };
-  X.squad = function (budget, n, cap) {
+  /* fale: ile razy Bastion dosyla mysliwce, zanim zejdzie nad miasto. Razem z pierwsza grupa to dwie fale, a od czwartej misji trzy.
+     Czekaja w swarm.waves i nie licza sie do bombardowania pod nieobecnosc gracza. */
+  X.more = function (n) { return n < 4 ? 1 : 2; };
+  X.waves = function (n) { var a = [], i; for (i = 0; i < X.more(n); i++) a.push(X.squad(1.8 + n * 0.45, n, 4, true)); return a; };
+  X.GAP = 24; /* o tyle sekund na kazda dodatkowa fale rzadziej startuja eskadry, bo obrona trwa dluzej */
+  /* ile Bastionow leci w eskadrze: w pierwszych misjach jeden, potem dwa, czasem trzy */
+  X.big = function (n) { return n < 3 ? 1 : n < 6 ? (Math.random() < 0.5 ? 1 : 2) : Math.random() < 0.3 ? 3 : 2; };
+  X.squad = function (budget, n, cap, light) {
     var a = [], pool = ['grot'], c, g = 0;
-    if (n >= 2) pool.push('widmo'); if (n >= 3) pool.push('siewca'); if (n >= 4) pool.push('bastion');
+    if (n >= 2) pool.push('widmo'); if (n >= 3) pool.push('siewca'); if (n >= 4 && !light) pool.push('bastion');
     while (budget >= 1 && a.length < cap && g++ < 40) {
       c = L.pick(pool); if (Math.random() < 0.34) c = 'grot';
       if (X.COST[c] <= budget) { a.push(c); budget -= X.COST[c]; }
@@ -1589,14 +1747,30 @@ window.L = { VERSION: '27.1.1-719b9d', scenes: {} };
     if (!a.length) a.push('grot');
     return a;
   };
-  X.node = function (id) { return S.nodes[id]; };
+  /* ---- przechwycenie eskadry w locie ----
+     S.meet to miejsce spotkania w pustej przestrzeni. Udaje wezel mapy o numerze X.VOID (S.loc = X.VOID) i pamieta numer eskadry (sid).
+     Zatrzymana eskadra ma at = X.VOID; gdy gracz odleci albo za dlugo patrzy na mape, rusza dalej do swojego celu.
+     Okretu dowodzenia nie ma w units: pojawia sie w walce, a s.cmd pamieta, ile wytrzymalosci mu zostalo (0 = zniszczony). */
+  X.VOID = -2; X.HOLD = 14;
+  X.node = function (id) { return id === X.VOID ? S.meet : S.nodes[id]; };
+  X.swarm = function (id) { var i; for (i = 0; i < S.swarms.length; i++) if (S.swarms[i].id === id) return S.swarms[i]; return null; };
+  X.meetOf = function (s, o) { o = o || { id: X.VOID, t: 'void', name: 'squad' }; o.sid = s.id; o.r = Math.sqrt(s.x * s.x + s.y * s.y); o.a = Math.atan2(s.y, s.x); var n = S.nodes[s.to]; if (n && n.t === 'world') o.k = n.k; else delete o.k; return o; };
+  /* koniec skoku do eskadry: jesli zdazyla doleciec do planety, gracz wychodzi przy tej planecie */
+  X.meet = function (sid) {
+    var s = X.swarm(sid); if (!s) { S.loc = home(); S.meet = null; return false; }
+    if (s.at >= 0) { S.loc = s.at; S.meet = null; return false; }
+    S.meet = X.meetOf(s); S.meet.name = 'void'; S.loc = X.VOID; s.at = X.VOID; s.hold = 0; return true;
+  };
+  function home() { for (var i = 0; i < S.nodes.length; i++) if (S.nodes[i].t === 'dock' && S.nodes[i].hp > 0) return i; return 0; }
+  X.cmdHp = function () { return 600 * L.clamp(0.66 + 0.04 * S.night, 0.7, 1.1) * X.dm(); };
+  X.cmdDead = function (sid) { var s = X.swarm(sid); if (s) s.cmd = 0; S.spawnT += 45; ev('cmd', S.meet); }; /* bez dowodcy Wektor pozniej wysyla nastepna eskadre */
   X.nx = function (n) { return Math.cos(n.a) * n.r; };
   X.ny = function (n) { return Math.sin(n.a) * n.r; };
   X.dist = function (a, b) { var dx = X.nx(a) - X.nx(b), dy = X.ny(a) - X.ny(b); return Math.sqrt(dx * dx + dy * dy); };
-  X.cost = function (to) { return Math.round((6 + X.dist(S.nodes[S.loc], to) * 0.13) * Math.pow(0.75, X.up('drive')) * (S.sys[2] < 50 ? 1.4 : 1)); };
+  X.cost = function (to) { return Math.round((6 + X.dist(X.node(S.loc), to) * 0.13) * Math.pow(0.75, X.up('drive')) * (S.sys[2] < 50 ? 1.4 : 1)); };
   /* do stacji zawsze mozna doleciec: bez energii dryfujemy wolniej */
   X.canJump = function (to) {
-    if (to.id === S.loc || to.hp <= 0 && to.t === 'dock') return 0;
+    if (to.id === S.loc && (to.t !== 'void' || to.sid === S.meet.sid) || to.hp <= 0 && to.t === 'dock') return 0;
     if (to.t === 'base' && to.stage === 3) return 0;
     if (X.cost(to) <= S.oil) return 1;
     return to.t === 'dock' || !X.docks() ? 2 : 0;
@@ -1610,6 +1784,7 @@ window.L = { VERSION: '27.1.1-719b9d', scenes: {} };
     for (i = 0; i < S.swarms.length; i++) { s = S.swarms[i]; if (s.at < 0 && s.to === n.id) { d = Math.sqrt(Math.pow(s.x - X.nx(n), 2) + Math.pow(s.y - X.ny(n), 2)) / X.speed(); if (m < 0 || d < m) m = d; } }
     return m;
   };
+  X.left = function (s) { var n = S.nodes[s.to]; return Math.sqrt(Math.pow(s.x - X.nx(n), 2) + Math.pow(s.y - X.ny(n), 2)) / X.speed(); }; /* ile sekund do celu */
   X.speed = function () { return 1.45 + Math.min(0.6, S.night * 0.08); };
   function target(s) {
     var i, n, w, best = null, bw = -1, d;
@@ -1625,8 +1800,8 @@ window.L = { VERSION: '27.1.1-719b9d', scenes: {} };
     return best;
   }
   X.launch = function (nest) {
-    var s = { id: S.id++, x: X.nx(nest), y: X.ny(nest), at: -1, to: -1, units: X.squad(1.4 + S.night * 1.05, S.night, 5).concat('bastion'), re: 0 }, t = target(s);
-    if (!t) return null;
+    var s = { id: S.id++, x: X.nx(nest), y: X.ny(nest), at: -1, to: -1, units: X.squad(1.4 + S.night * 1.05, S.night, 5, true), waves: X.waves(S.night), re: 0 }, t = target(s), i;
+    if (!t) return null; for (i = X.big(S.night); i > 0; i--) s.units.push('bastion');
     s.to = t.id; S.swarms.push(s); ev('launch', t);
     return s;
   };
@@ -1662,6 +1837,10 @@ window.L = { VERSION: '27.1.1-719b9d', scenes: {} };
     for (i = S.swarms.length - 1; i >= 0; i--) {
       s = S.swarms[i];
       if (!s.units.length) { S.swarms.splice(i, 1); continue; }
+      if (s.at === X.VOID) { /* stoi, dopoki gracz z nia walczy; przy otwartej mapie czeka tylko chwile */
+        s.hold = mode && mode.at === X.VOID && mode.fight ? 0 : (s.hold || 0) + dt; if (S.loc === X.VOID && S.meet && S.meet.sid === s.id && s.hold < X.HOLD) continue;
+        s.at = -1; s.hold = 0; n = S.nodes[s.to]; if (n.t === 'world' ? !X.lit(n) : n.hp <= 0) { t = target(s); if (t) s.to = t.id; }
+      }
       if (s.at < 0) {
         if (s.re > 0) { s.re -= dt; if (s.re <= 0) { s.re = 0; t = target(s); if (t) s.to = t.id; } }
         n = S.nodes[s.to]; dx = X.nx(n) - s.x; dy = X.ny(n) - s.y; d = Math.sqrt(dx * dx + dy * dy);
@@ -1687,7 +1866,7 @@ window.L = { VERSION: '27.1.1-719b9d', scenes: {} };
     /* nowe roje */
     S.spawnT -= dt;
     if (S.spawnT <= 0 && alive) {
-      S.spawnT = Math.max(27, 64 - S.night * 3 - alive * 4) / (0.75 + X.dm() * 0.25) * L.rand(0.85, 1.15);
+      S.spawnT = (Math.max(27, 64 - S.night * 3 - alive * 4) + X.GAP * X.more(S.night)) / (0.75 + X.dm() * 0.25) * L.rand(0.85, 1.15);
       if (S.swarms.length < 2 + alive + (S.night + 1 >> 1)) {
         var ns = []; for (i = 0; i < S.nodes.length; i++) if (S.nodes[i].t === 'base' && S.nodes[i].stage < 2) ns.push(S.nodes[i]);
         if (ns.length) X.launch(L.pick(ns));
@@ -1719,9 +1898,8 @@ window.L = { VERSION: '27.1.1-719b9d', scenes: {} };
   X.loseShip = function () {
     S.ships--;
     if (S.ships <= 0) { S.phase = 'lost'; S.why = 'lostShips'; return; }
-    var i, h = 0; S.hull = X.max('hull'); S.shield = X.max('shield'); S.oil = Math.max(S.oil, X.max('oil') * 0.6); S.flares = X.max('flares'); S.sys = [100, 100, 100];
-    for (i = 0; i < S.nodes.length; i++) if (S.nodes[i].t === 'dock' && S.nodes[i].hp > 0) { h = i; break; }
-    S.loc = h;
+    S.hull = X.max('hull'); S.shield = X.max('shield'); S.oil = Math.max(S.oil, X.max('oil') * 0.6); S.flares = X.max('flares'); S.sys = [100, 100, 100];
+    S.loc = home(); S.meet = null;
   };
   /* obrazenia: najpierw oslona, potem kadlub; czasem pada system */
   X.hurt = function (d) {
@@ -1751,16 +1929,19 @@ window.L = { VERSION: '27.1.1-719b9d', scenes: {} };
   U.begin = function () { building = []; };
   U.end = function () { U.list = building; U.clicked = null; };
   U.hit = function (x, y) {
-    var i, b, pad = 6 * V.u;
-    for (i = U.list.length - 1; i >= 0; i--) { b = U.list[i]; if (!b.off && x >= b.x - pad && x <= b.x + b.w + pad && y >= b.y - pad && y <= b.y + b.h + pad) return b.id; }
-    return null;
+    var i, b, d, pad = 6 * V.u, best = null, bd = 1e9;
+    for (i = U.list.length - 1; i >= 0; i--) {
+      b = U.list[i]; if (b.off || x < b.x - pad || x > b.x + b.w + pad || y < b.y - pad || y > b.y + b.h + pad) continue; if (b.far === undefined) return best === null ? b.id : best;
+      d = L.len(x - b.x - b.w / 2, y - b.y - b.h / 2, 0) + b.far; if (d < bd) { bd = d; best = b.id; } /* pola na mapie zachodza na siebie: wygrywa to, ktorego srodek jest blizej palca */
+    }
+    return best;
   };
   U.click = function (id) { U.clicked = id; U.focus = id; };
   U.hover = function (x, y) { U.hot = U.hit(x, y); };
   /* rejestruje pole klikalne bez rysowania */
-  U.area = function (id, x, y, w, h, off) {
-    building.push({ id: id, x: x, y: y, w: w, h: h, off: off });
-    return U.clicked === id && !off;
+  U.area = function (id, x, y, w, h, far) { /* far: o ile pikseli pole przegrywa z sasiadem */
+    building.push({ id: id, x: x, y: y, w: w, h: h, far: far || 0 });
+    return U.clicked === id;
   };
   var fits = {}; /* wielkosc napisu, ktora miesci sie w w */
   U.fit = function (s, size, w) { var k = s + size + '|' + Math.round(w) + '|' + V.u, q; if (!fits[k]) { q = L.textW(s, size, 700); fits[k] = q > w ? size * w / q : size; } return fits[k]; };
@@ -1812,6 +1993,7 @@ window.L = { VERSION: '27.1.1-719b9d', scenes: {} };
       else if (x.type === 'wdark') { H.msg(L.t('e_wdark') + nm, C.red, 5); L.audio.play('alarm', 1, 0.6); }
       else if (x.type === 'dock') { H.msg(L.t('e_dock') + nm, C.red, 5); L.audio.play('alarm', 1, 0.7); }
       else if (x.type === 'base') { H.msg(L.t('e_nest'), C.acc, 5); L.audio.play('ok'); }
+      else if (x.type === 'cmd') { H.msg(L.t('e_cmdDead'), C.acc, 6); L.audio.play('ok'); }
       else if (x.type === 'queen') { H.msg(L.t('e_queen'), C.red, 6); L.audio.play('alarm', 1, 0.5); }
       else if (x.type.slice(0, 3) === 'sys') { H.msg(L.t(x.type), C.red, 4); L.audio.play('alarm', 0.8); }
     }
@@ -1904,7 +2086,8 @@ window.L = { VERSION: '27.1.1-719b9d', scenes: {} };
     }
     H.rg = { x: W / 2, y: V.H - o - 108 * s, r: 96 * s }; K.px = 118 * s; K.py = K.y + 72 * s; K.pw = l + m - 118 * s; K.ph = 110 * s;
   }
-  H.cockpit = function (bank) {
+  /* arm, tg: dla ekranow z przekazem (crt.js); w rajdzie i przy wybuchu ich nie ma */
+  H.cockpit = function (bank, arm, tg) {
     var im = L.art.kokpit; if (!im) { H.rg = null; drawn(bank); return; }
     if (K.key !== V.W + 'x' + V.H + 'x' + V.u + 'x' + V.sb) build(im);
     var c = L.ctx, i, u = V.u, v, S = L.S; c.globalAlpha = 1;
@@ -1914,6 +2097,10 @@ window.L = { VERSION: '27.1.1-719b9d', scenes: {} };
       v = S.sys[i]; var y = K.py + K.ph * (0.14 + i * 0.36), bad = v < 50; c.fillStyle = bad ? (Math.sin(L.now() / 140) > 0 ? C.red : '#5a1520') : v < 100 ? C.en : '#3fe0a0'; c.fillRect(K.px, y - 2.5 * u, 5 * u, 5 * u);
       L.text(L.t('s' + i), K.px + 10 * u, y, fs, bad ? C.red : '#9fc3d8', 'left', 700);
     }
+    if (L.qLevel < 1) return; /* ekrany z zakloconym przekazem: obok lampek, a bez dotyku takze po prawej, gdzie na tablecie sa przyciski */
+    var nl = L.opt.lang + fs + K.key, bd = L.clamp((60 - S.sys[0]) / 60, 0, 1), fh = K.ph * 0.96, fy = K.py - K.ph * 0.02, fx, fw; if (K.nl !== nl) { K.nl = nl; K.lw = 0; for (i = 0; i < 3; i++) K.lw = Math.max(K.lw, L.textW(L.t('s' + i), fs, 700)); }
+    fx = K.px + 18 * u + K.lw; fw = Math.min(K.px + K.pw - fx - 20 * u, fh * 4.6); if (fw > 52 * u) L.feed(fx, fy, fw, fh, L.now() / 1000, 0, tg, arm, bd);
+    fw = Math.min(K.pw - 22 * u, fh * 4.6); if (I.mode !== 'touch' && fw > 52 * u) L.feed(V.W - K.px - K.pw / 2 + 8 * u - fw / 2, fy, fw, fh, L.now() / 1000, 1, tg, arm, bd);
   };
   /* wersja zapasowa z ksztaltow: katowa konsola i dwa slupki oslony kabiny */
   function drawn(bank) {
@@ -1966,13 +2153,76 @@ window.L = { VERSION: '27.1.1-719b9d', scenes: {} };
   };
 })(window.L);
 
+/* Obraz jak z telewizora.
+   L.feed: przekaz na ekranie kokpitu (skan celu, nasluch, dowodztwo, Metronom), zaklocany szumem, drganiem i pasem. Wspolny dla obu silnikow.
+   L.tv: nakladka na cala strone: nieruchome linie, drobne ziarno i przyciemnione rogi. To zwykly CSS, wiec nie kosztuje rysowania; domyslnie wylaczona (L.opt.tv).
+   Zaklocenia licza sie z czasu, a nie z Math.random: losowosc gry zostaje taka sama. */
+(function (L) {
+  'use strict';
+  var V = L.view, C = L.col, TAU = L.TAU, sin = Math.sin, cos = Math.cos, floor = Math.floor, SN = [];
+  function h(n) { var q = sin(n * 12.9898) * 43758.5453; return q - floor(q); }
+  /* trzy klatki sniegu z poziomymi smugami */
+  function snow(k) {
+    if (SN[k]) return SN[k]; var W = 96, H = 32, c = L.mk(W, H), x = c.getContext('2d'), im = x.createImageData(W, H), d = im.data, r = L.rng(811 + k * 97), i, j, o = 0, a, run = 0, g = 0;
+    for (j = 0; j < H; j++) { a = r() < 0.16 ? 1 : 0.55; for (i = 0; i < W; i++, o += 4) { if (run-- <= 0) { run = Math.floor(r() * 3); g = r(); } d[o] = 170 + g * 85; d[o + 1] = 205 + g * 50; d[o + 2] = 205 + g * 50; d[o + 3] = g > 0.45 ? 255 * a * (g - 0.3) : 0; } }
+    x.putImageData(im, 0, 0); return (SN[k] = c);
+  }
+  L.feedWarm = function () { snow(0); snow(1); snow(2); };
+  var KIND = [[3, 0, 1, 3, 0, 2, 1], [2, 1, 3, 0, 1, 3, 0]]; /* kolejnosc programow na obu ekranach, zawsze rozne naraz: 0 skan celu, 1 nasluch, 2 Metronom, 3 dowodztwo */
+  /* x, y, w, h: ekran; t: czas; ch: kanal (dwa ekrany nie graja tego samego); tg: cel albo null, arm: jego pancerz (0 nie ma, 1 otwarty, 2 zamkniety); bad: 0..1 jak bardzo uszkodzone sa czujniki */
+  L.feed = function (x, y, w, hh, t, ch, tg, arm, bad) {
+    if (!L.loading || !L.loading()) { feed(x, y, w, hh, t, ch, tg, arm, bad, -1); return; } for (var i = 0; i < 4; i++) feed(x, y, w, hh, 2 + i, ch, tg, arm, i === 3 ? 1 : 0, i); /* pod ekranem wczytywania: wszystkie programy, zeby ich litery i obrazki byly juz na karcie */
+  };
+  function feed(x, y, w, hh, t, ch, tg, arm, bad, only) {
+    var c = L.ctx, u = V.u, T = 6.5, boss = tg && tg.k === 'hetman', n = t / T + (boss ? 0 : ch * 0.4), p = floor(n), ph = (n - p) * T, k = only >= 0 ? only : boss ? (p + ch) % 2 ? 2 : 0 : KIND[ch][p % 7], i, q, a, b, hit = L.hud.flash > 0.12, jump = hit || h(floor(t * 2.5) + ch * 17) > 0.9, st, jx, col, s, m = y + hh / 2, fs = Math.min(7.4, hh / u * 0.2), tx, tw, ln = Math.max(2, 2 * u);
+    if (k === 0 && !tg) k = 1; st = ph < 0.28 || ph > T - 0.16 ? 1 : hit ? 0.75 : (jump ? 0.5 : 0.13) + bad * 0.6; jx = jump ? (h(floor(t * 16) + ch) - 0.5) * 7 * u : 0; col = k === 2 ? '#ff6a7a' : k === 3 ? '#9fd8ff' : '#7df0c4';
+    c.globalAlpha = 0.86; c.fillStyle = k === 2 ? '#1a070d' : '#04161b'; c.fillRect(x, y, w, hh); c.globalAlpha = 1;
+    if (st < 0.95) {
+      c.lineWidth = Math.max(1, 0.9 * u); c.strokeStyle = col; c.fillStyle = col; a = hh * 0.36; b = x + a + 7 * u + jx; tx = x + 2 * a + 15 * u + jx * 0.6; tw = x + w - tx - (w > hh * 3.3 ? 36 : 5) * u; c.globalAlpha = 0.85;
+      if (k === 0) { /* cel: celownik, obracajaca sie kula ze spadkiem tarczy */
+        c.beginPath(); c.arc(b, m, a * 0.86, 0, TAU); c.stroke(); c.globalAlpha = 0.45; c.beginPath(); for (i = 0; i < 3; i++) { s = cos(t * 1.1 + i * TAU / 6) * a * 0.86; for (q = 0; q <= 8; q++) c[q ? 'lineTo' : 'moveTo'](b + s * sin(q / 8 * Math.PI), m - a * 0.86 * cos(q / 8 * Math.PI)); } c.moveTo(b - a * 0.86, m); c.lineTo(b + a * 0.86, m); c.stroke(); c.globalAlpha = 0.9; q = a * (1.02 + 0.06 * sin(t * 5)); c.beginPath(); for (i = 0; i < 4; i++) { s = i * TAU / 4 + t * 0.5; c.moveTo(b + cos(s) * q, m + sin(s) * q); c.lineTo(b + cos(s) * (q - 4 * u), m + sin(s) * (q - 4 * u)); } c.stroke();
+        if (tw > 24 * u) { rows(tx, m, tw, hh, fs, col, L.t('m_' + tg.k), Math.round(tg.dist || 0) + ' ' + L.t('fUnit'), L.t(arm === 1 ? 'fOpen' : arm ? 'fShut' : 'fTrack')); }
+      } else if (k === 1) { /* nasluch: fala i czestotliwosc */
+        c.beginPath(); n = 40; for (i = 0; i <= n; i++) { q = i / n; s = sin(Math.PI * q) * (0.35 + 0.65 * Math.abs(sin(t * 1.3 + q * 5 + ch * 2))) * (sin(q * 46 + t * 9) * 0.6 + sin(q * 91 - t * 13) * 0.4) * (jump ? 1.1 : 0.72); c[i ? 'lineTo' : 'moveTo'](x + 5 * u + (w - 10 * u) * q, m + hh * 0.08 + s * hh * 0.28); } c.stroke();
+        L.text(L.t('fScan') + ' ' + (118 + floor(t * 7) % 190 / 10).toFixed(1), x + 5 * u + jx, y + hh * 0.17, L.ui.fit(L.t('fScan') + ' 888.8', fs * 0.92, w - 10 * u), col, 'left', 700, 0.9);
+      } else if (k === 2) { /* Metronom wchodzi na nasz kanal: wahadlo i obce znaki */
+        s = sin(t * 3.1) * 0.5; c.beginPath(); c.moveTo(b - a * 0.55, m + a * 0.9); c.lineTo(b - a * 0.24, m - a * 0.9); c.lineTo(b + a * 0.24, m - a * 0.9); c.lineTo(b + a * 0.55, m + a * 0.9); c.lineTo(b - a * 0.55, m + a * 0.9); c.moveTo(b, m + a * 0.6); c.lineTo(b + sin(s) * a * 1.5, m + a * 0.6 - cos(s) * a * 1.5); c.stroke(); c.beginPath(); c.arc(b + sin(s) * a, m + a * 0.6 - cos(s) * a, 2.4 * u, 0, TAU); c.fill();
+        if (tw > 24 * u) { L.text(L.t('fAlien'), tx, y + hh * 0.2, L.ui.fit(L.t('fAlien'), fs, tw), col, 'left', 800, 0.95); n = Math.min(14, floor(tw / (5 * u))); for (i = 0; i < n; i++) for (q = 0; q < 2; q++) { p = floor(h(i * 3.7 + q * 11 + floor(t * 5 + h(i) * 4)) * 15) + 1; s = tx + i * 5 * u; a = y + hh * (0.44 + q * 0.27); for (b = 0; b < 4; b++) if (p >> b & 1) c.fillRect(s + (b & 1) * 1.9 * u, a + (b >> 1) * 2.6 * u, 1.5 * u, 2.1 * u); } }
+      } else { /* dowodztwo: sylwetka i krotka linijka */
+        c.globalAlpha = 0.5; c.beginPath(); c.arc(b, m - a * 0.28, a * 0.44, 0, TAU); c.fill(); c.beginPath(); c.moveTo(b - a * 0.9, m + a); c.lineTo(b - a * 0.62, m + a * 0.38); c.lineTo(b + a * 0.62, m + a * 0.38); c.lineTo(b + a * 0.9, m + a); c.closePath(); c.fill(); c.globalAlpha = 0.95; c.fillStyle = '#eafaff'; c.fillRect(b - a * 0.3, m - a * 0.38, a * 0.6, 1.7 * u); c.fillStyle = col;
+        for (i = 0; i < 5; i++) { q = (0.2 + 0.8 * Math.abs(sin(t * 9 + i * 1.7) * sin(t * 2.3 + i))) * 5 * u; c.fillRect(b + a * 1.02 + i * 1.9 * u - 1.9 * u, m + a * 0.9 - q, 1.2 * u, q); }
+        if (tw > 34 * u) { s = L.t('fc' + floor(h(p * 5.3 + ch) * 6)); i = L.wrap(s, tw - 5 * u, fs, 600); n = floor((ph - 0.3) * 26); rows(tx + 5 * u, m, tw - 5 * u, hh, fs, col, L.t('fBase'), (i[0] || '').slice(0, Math.max(0, n)), (i[1] || '').slice(0, Math.max(0, n - (i[0] || '').length))); }
+      }
+    }
+    if (st < 0.95 && k !== 1 && w > hh * 3.3) { c.globalAlpha = 0.5; c.fillStyle = col; for (i = 0; i < 9; i++) { q = (0.15 + 0.85 * Math.abs(sin(t * (2.1 + i * 0.37) + i * 2.3 + ch))) * hh * 0.62; c.fillRect(x + w - (9 - i) * 2.9 * u - 5 * u + jx, m + hh * 0.33 - q, 1.8 * u, q); } } /* widmo sygnalu, gdy ekran jest szeroki */
+    /* szum z przesunieciem, zeby trzy klatki sie nie powtarzaly; potem linie, pas i rozdarcie */
+    i = floor(t * 22) + ch; q = floor(h(i) * 30); L.add(); c.globalAlpha = Math.min(1, st) * 0.62; c.drawImage(snow(i % 3), q, floor(h(i + 5) * 10), 64, 22, x, y, w, hh); L.norm();
+    c.globalAlpha = 0.3; c.fillStyle = '#000'; for (q = y; q < y + hh - ln; q += ln * 2) c.fillRect(x, q, w, ln);
+    q = (t * 0.23 + ch * 0.5) % 1 * (hh * 1.3) - hh * 0.3; a = Math.max(0, q); b = Math.min(hh, q + hh * 0.3); if (b > a) { c.globalAlpha = 0.1; c.fillStyle = col; c.fillRect(x, y + a, w, b - a); }
+    if (jump || bad > 0.5) { c.globalAlpha = 0.8; c.fillStyle = '#e8fbff'; c.fillRect(x, y + hh * (0.1 + 0.8 * h(floor(t * 14) + 3)), w, Math.max(1, 0.8 * u)); }
+    if (bad > 0.5 && sin(t * 4) > -0.4) L.text(L.t('fNo'), x + w / 2, m, L.ui.fit(L.t('fNo'), fs * 1.2, w - 8 * u), C.red, 'center', 800); c.globalAlpha = 1;
+  }
+  function rows(x, m, w, hh, fs, col, a, b, d) { L.text(a, x, m - hh * 0.27, L.ui.fit(a, fs, w), col, 'left', 800, 0.95); if (b) L.text(b, x, m, L.ui.fit(b, fs * 0.92, w), '#d8f6ff', 'left', 600, 0.9); if (d) L.text(d, x, m + hh * 0.26, L.ui.fit(d, fs * 0.92, w), '#d8f6ff', 'left', 600, 0.9); }
+
+  /* ---------- nakladka TV na cala strone ---------- */
+  L.tv = { el: null, sync: function () {
+    var T = L.tv, on = !!L.opt.tv, d, c, x, im, r, i; if (!on && !T.el) return; if (!T.el) {
+      if (!document.body || !document.body.appendChild) return; d = T.el = document.createElement('div'); d.id = 'tv'; d.innerHTML = '<i class="n"></i><i class="l"></i><i class="v"></i>'; document.body.appendChild(d);
+      try { c = L.mk(128, 128); x = c.getContext('2d'); im = x.createImageData(128, 128); r = L.rng(3391); for (i = 0; i < im.data.length; i += 4) { im.data[i] = im.data[i + 1] = im.data[i + 2] = r() * 255; im.data[i + 3] = 255; } x.putImageData(im, 0, 0); d.firstChild.style.backgroundImage = 'url(' + c.toDataURL() + ')'; } catch (e) {}
+    } T.el.style.display = on ? 'block' : 'none';
+  } };
+})(window.L);
+
 /* Czasteczki, wybuchy, fale uderzeniowe */
 (function (L) {
   'use strict';
   var V = L.view, P = [], R = [], N = 220, head = 0, i;
   for (i = 0; i < N; i++) P.push({ l: 0, m: 1, x: 0, y: 0, z: 0, vx: 0, vy: 0, vz: 0, s: 1, c: '', d: 0 });
   var F = L.fx = {};
-  F.reset = function () { for (i = 0; i < N; i++) P[i].l = 0; R = []; };
+  /* dym: osobna pula, rysowana pod swiatlem. Klab rosnie i blednie, a na poczatku zarzy sie od ognia. hot = ulamek zycia z zarem */
+  var D = [], ND = 84, dh = 0, GR = ['#77717c', '#57525e']; for (i = 0; i < ND; i++) D.push({ l: 0, m: 1, x: 0, y: 0, z: 0, vx: 0, vy: 0, vz: 0, s: 1, k: 0 });
+  F.smoke = function (x, y, z, vx, vy, vz, life, size) { dh = (dh + 1) % Math.ceil(ND * L.q.parts / 220); var p = D[dh]; p.x = x; p.y = y; p.z = z; p.vx = vx; p.vy = vy; p.vz = vz; p.l = p.m = life; p.s = size; p.k = dh & 1; };
+  F.reset = function () { for (i = 0; i < N; i++) P[i].l = 0; for (i = 0; i < ND; i++) D[i].l = 0; R = []; };
   F.part = function (x, y, z, vx, vy, vz, life, size, col, drag) {
     head = (head + 1) % L.q.parts; var p = P[head];
     p.x = x; p.y = y; p.z = z; p.vx = vx; p.vy = vy; p.vz = vz; p.l = p.m = life; p.s = size; p.c = col; p.d = drag || 0;
@@ -1983,19 +2233,67 @@ window.L = { VERSION: '27.1.1-719b9d', scenes: {} };
       F.part(x, y, z, Math.cos(a) * w * s, q * s, Math.sin(a) * w * s, life * (0.5 + Math.random() * 0.7), size * (0.5 + Math.random()), cols[k % cols.length], 1.6);
     }
   };
-  F.ring = function (x, y, z, max, col, life) { R.push({ x: x, y: y, z: z, m: max, c: col, l: life || 0.5, t: 0 }); if (R.length > 10) R.shift(); };
+  /* ---------- fale uderzeniowe ---------- */
+  /* Gotowy krag: ostry, rozzarzony brzeg i promieniste smugi, ktore gasna ku srodkowi. k: 0 ogien, 1 blekit, 2 fiolet */
+  var WT = [[255, 128, 48], [84, 176, 255], [176, 104, 255]], WS = [], wn = 0, wi = 0;
+  L.wave = function (k) {
+    var n = L.q.hi ? 256 : 128; if (wn !== n) { WS = []; wn = n; } if (WS[k]) return WS[k];
+    var c = L.mk(n, n), x = c.getContext('2d'), im = x.createImageData(n, n), D = im.data, T = WT[k], S = [], a, d, e, h, i, j, o = 0, u, v, q; for (i = 0; i < 360; i++) { a = i / 360 * L.TAU; S.push(0.35 + 0.8 * L.noise3(Math.cos(a) * 7 + 9, Math.sin(a) * 7 + 9, k + 2) + 0.35 * L.noise3(Math.cos(a) * 23 + 40, Math.sin(a) * 23 + 40, k + 5)); }
+    for (j = 0; j < n; j++) for (i = 0; i < n; i++, o += 4) {
+      u = (i + 0.5) / n * 2 - 1; v = (j + 0.5) / n * 2 - 1; d = Math.sqrt(u * u + v * v); if (d >= 1) continue; q = S[Math.floor((Math.atan2(v, u) / L.TAU + 0.5) * 359.9)];
+      h = L.smooth(0.3, 0.92, d); h = h * h * h * 0.85 * q * L.smooth(1, 0.94, d); e = (d - 0.925) / 0.021; e = Math.exp(-e * e) * (0.7 + 0.3 * q) * L.smooth(1, 0.98, d); a = Math.min(1, h + e); if (a <= 0) continue; e = Math.min(1, e / a);
+      D[o] = T[0] + (255 - T[0]) * e; D[o + 1] = T[1] + (255 - T[1]) * e; D[o + 2] = T[2] + (255 - T[2]) * e; D[o + 3] = a * 255;
+    }
+    x.putImageData(im, 0, 0); c.own = n > 128; /* duza fala ma na karcie wlasna teksture, zeby nie wypchnac liter z atlasu */ return (WS[k] = c);
+  };
+  /* wszystko, co moze zablysnac w walce, po kolei; gl.js przesyla to na karte przed walka. Nowy kolor iskry, strzalu albo swiatla dopisz tutaj */
+  var HOT = ['#eef8ff', '#ff9a3c', '#6fd0ff', '#8fdcff', '#a8e6ff', '#ffc46b', '#ff8a3a', '#a8ecff', '#ff6a4a', '#ff5ad0', '#ffd24a', '#ffa040', '#ff4a6a', '#c79bff', '#b98aff', '#3aa0ff', '#8fc4ff', '#dfe9f2', '#e6fbff', '#ff3b54', '#ff4a7a', '#ff6a9a', '#ffb08a', '#ff8a4a', '#ffb04a', '#ffd0a0', '#ffd0c0', '#ffd27a', '#f6ecff', '#ff6a2c', '#ffb060', '#ffd9a8', '#cfe6ff', '#ffc98a', '#7fb6ff', '#9a78ff', '#ffffff'];
+  F.sprite = function (i) { if (i < HOT.length) return L.glowSprite(HOT[i], false); i -= HOT.length; if (!i) return L.glowSprite('#ffffff', true); i--; if (i < 10) return L.blast.puffs()[i < 5 ? 0 : 1][i % 5]; i -= 10; if (i < 2) return L.sky.parts(i); i -= 2; return i < 3 && L.qLevel > 0 ? L.wave(i) : null; };
+  F.warm = function () { if (L.qLevel > 0) { wi = (wi + 1) % 3; L.wave(wi); } }; /* po jednym na klatke, zanim cokolwiek wybuchnie */
+  /* Fala to krag lezacy w przestrzeni (osie u i w) i slaba kula. hor: nad planeta krag lezy rowno z gruntem; late: o ile s pozniej rusza */
+  F.hor = false;
+  F.ring = function (x, y, z, max, col, life, late) {
+    var h = L.hex(col), a = (x * 0.013 + z * 0.007) % L.TAU, b = F.hor ? 0.05 : 0.3 + 0.2 * Math.sin(x * 0.02 + y * 0.03), g = { x: x, y: y, z: z, m: max, c: col, l: life || 0.5, t: -(late || 0), k: h[0] > h[2] * 1.12 ? 0 : h[0] > h[1] ? 2 : 1, ux: Math.cos(a), uz: Math.sin(a), wx: -Math.sin(a) * Math.cos(b), wy: Math.sin(b), wz: Math.cos(a) * Math.cos(b), hit: max < 260 };
+    R.push(g); if (R.length > 14) R.shift();
+  };
+  function reach(a) { a = 1 - a; return 1 - a * a * a; } /* rusza gwaltownie, potem zwalnia */
+  function wave(g) {
+    var c = L.ctx, q = L.toCam(g.x, g.y, g.z), a = g.t / g.l, e = (1 - a) * Math.min(1, a * 14 + 0.3), x = q.sx, y = q.sy, k = V.f / q.z, r = g.m * reach(a) * k, ax, ay, s; if (q.z < 10 || r < 1) return;
+    if (L.qLevel < 1) { if (r > V.W * 1.2) return; c.strokeStyle = g.c; c.beginPath(); c.arc(x, y, r, 0, L.TAU); c.globalAlpha = e * 0.8; c.lineWidth = Math.max(1, e * 4 * V.u); c.stroke(); return; } /* iPhone 4s: jeden okrag, jak dawniej */
+    e *= L.clamp(2.4 - r / V.W, 0, 1); if (e <= 0.01) return; s = L.wave(g.k); if (L.q.hi) { c.globalAlpha = e * e * 0.34; c.drawImage(s, x - r * 0.8, y - r * 0.8, r * 1.6, r * 1.6); }
+    c.save(); q = L.dirCam(g.ux, 0, g.uz); ax = q.x * k; ay = -q.y * k; q = L.dirCam(g.wx, g.wy, g.wz); e *= 0.55 + 0.45 * (1 - a); r = g.m * reach(a); c.transform(ax * r, ay * r, q.x * k * r, -q.y * k * r, x, y); c.globalAlpha = e; c.drawImage(s, -1, -1, 2, 2); c.beginPath(); c.arc(0, 0, 0.925, 0, L.TAU); c.restore(); c.globalAlpha = e * 0.8; c.strokeStyle = '#fff4e4'; c.lineWidth = Math.max(0.7, (1 - a) * 1.8 * V.u); c.stroke();
+    if (L.q.hi && g.m > 160 && a < 0.3) { e = 1 - a / 0.3; r = g.m * k * (0.7 + 2 * a); c.globalAlpha = e * 0.8; c.drawImage(L.glowSprite(g.c, true), x - r * 1.7, y - r * 0.05, r * 3.4, r * 0.1); } /* poziomy blysk jak w obiektywie */
+  }
   F.boom = function (x, y, z, sc, col, flat) { /* flat: bez okregu na ekranie, gdy fala idzie po gruncie */
     F.burst(x, y, z, 26, sc * 5, 0.9, sc * 0.55, [col, '#eef8ff', '#ff9a3c', col]);
-    F.part(x, y, z, 0, 0, 0, 0.24, sc * 3, '#ffc46b', 0); if (!flat) F.ring(x, y, z, sc * 5, col, 0.45);
+    F.part(x, y, z, 0, 0, 0, 0.24, sc * 3, '#ffc46b', 0); if (flat) return; F.ring(x, y, z, sc * 7.5, col, 0.55 + Math.min(0.5, sc * 0.008)); if (sc > 26 && L.qLevel > 0) F.ring(x, y, z, sc * 4.6, '#ffb070', 0.8, 0.12);
   };
+  /* Smugi dzialek: poswiata, obrecz i bialy rdzen. Poswiata to miekka plama rozciagnieta wzdluz smugi, a nie filtr, wiec wyglada tak samo w obu silnikach; na poziomie 0 jej nie ma. */
+  var MZ = 0, ms = 1;
+  F.muzzle = function (side) { MZ = 1; ms = side; };
+  F.hitFlash = function (x, y, z) { if (L.qLevel > 0) F.part(x, y, z, 0, 0, 0, 0.16, 15, '#6fd0ff', 0); };
+  F.bolts = function (B) {
+    var c = L.ctx, u = V.u, i, e, p, ax, ay, w, dx, dy, l, r, lv = L.qLevel, g = lv > 0 ? L.glowSprite('#2f9bff', true) : null; L.add(); c.lineCap = 'round';
+    for (i = 0; i < B.length; i++) {
+      e = B[i]; p = L.toCam(e.x, e.y, e.z); if (p.z < 8) continue; ax = p.sx; ay = p.sy; w = Math.max(1.6, 420 / p.z * u); p = L.toCam(e.x - e.dx * 46, e.y - e.dy * 46, e.z - e.dz * 46); if (p.z < 6) continue;
+      if (g) { dx = ax - p.sx; dy = ay - p.sy; l = Math.sqrt(dx * dx + dy * dy); r = L.clamp(w * 5.5, 9 * u, 64 * u); c.save(); c.translate((ax + p.sx) / 2, (ay + p.sy) / 2); c.rotate(Math.atan2(dy, dx)); c.globalAlpha = 0.95; c.drawImage(g, -l / 2 - r, -r, l + 2 * r, 2 * r); if (lv > 1) { r *= 0.45; c.drawImage(g, -l / 2 - r, -r, l + 2 * r, 2 * r); } c.restore(); L.glow(ax, ay, Math.max(5 * u, w * 2.1), '#8fdcff', 0.8, false); }
+      c.strokeStyle = '#1f9dff'; c.globalAlpha = 0.6; c.lineWidth = w * 1.9; c.beginPath(); c.moveTo(p.sx, p.sy); c.lineTo(ax, ay); c.stroke(); c.strokeStyle = '#eafaff'; c.globalAlpha = 1; c.lineWidth = w * 0.8; c.stroke();
+    }
+    c.lineCap = 'butt'; if (g && MZ > 0.02) { ax = V.cx + ms * 0.34 * V.f; ay = V.cy + 0.3 * V.f; L.glow(ax, ay, 120 * u, '#2f9bff', 0.75 * MZ, true); L.glow(ax, ay, 30 * u * (0.6 + 0.4 * MZ), '#a8e6ff', 0.8 * MZ, false); }
+  };
+  F.shot = function (x, y, r, col, a) { if (L.qLevel > 1) L.glow(x, y, r * 2.7, col, 0.55 * a, true); L.glow(x, y, r, col, a, false); };
   F.update = function (dt) {
+    MZ = Math.max(0, MZ - dt * 9);
     for (i = 0; i < N; i++) { var p = P[i]; if (p.l <= 0) continue; p.l -= dt; p.x += p.vx * dt; p.y += p.vy * dt; p.z += p.vz * dt; if (p.d) { var k = Math.exp(-p.d * dt); p.vx *= k; p.vy *= k; p.vz *= k; } }
-    for (i = R.length - 1; i >= 0; i--) { R[i].t += dt; if (R[i].t >= R[i].l) R.splice(i, 1); }
+    for (i = 0; i < ND; i++) { p = D[i]; if (p.l <= 0) continue; p.l -= dt; p.x += p.vx * dt; p.y += p.vy * dt; p.z += p.vz * dt; k = 1 - 1.4 * dt; p.vx *= k; p.vy *= k; p.vz *= k; }
+    for (i = R.length - 1; i >= 0; i--) { p = R[i]; p.t += dt; if (p.t >= p.l) { R.splice(i, 1); continue; } if (!p.hit && p.t > 0) { k = L.len(p.x - L.cam.x, p.y - L.cam.y, p.z - L.cam.z); if (p.m * reach(p.t / p.l) > k) { p.hit = true; L.hud.shake = Math.min(1, L.hud.shake + 0.45 * (1 - p.t / p.l)); } } } /* fala przechodzi przez statek */
   };
   F.draw = function () {
-    var c = L.ctx, q, a, r; L.add();
+    var c = L.ctx, q, a, r, hot = 0, m = Math.min(V.W, V.H) * 0.2;
+    for (i = 0; i < ND; i++) { var d = D[i]; if (d.l <= 0) continue; q = L.toCam(d.x, d.y, d.z); if (q.z < 12) continue; a = d.l / d.m; if (a > 0.72) hot = 1; r = d.s * (2.6 - 1.9 * a) / q.z * V.f; if (r > m) { a *= m / r; r = m; } L.glow(q.sx, q.sy, Math.max(1.4, r), GR[d.k], Math.min(1, a * 1.5) * 0.85, true); }
+    L.add(); if (hot) for (i = 0; i < ND; i++) { d = D[i]; a = d.l / d.m; if (a < 0.72) continue; q = L.toCam(d.x, d.y, d.z); if (q.z < 12) continue; r = Math.min(m, d.s * 0.8 / q.z * V.f); L.glow(q.sx, q.sy, Math.max(1.2, r), '#ff8a3a', (a - 0.72) * 3.4, false); }
     for (i = 0; i < N; i++) { var p = P[i]; if (p.l <= 0) continue; q = L.toCam(p.x, p.y, p.z); if (q.z < 4) continue; a = p.l / p.m; r = p.s / q.z * V.f * (0.5 + a * 0.5); var mx = Math.min(V.W, V.H) * 0.14; if (r > mx) { a *= Math.max(0.14, mx / r * 0.8); r = mx; } L.glow(q.sx, q.sy, Math.max(1, r), p.c, a, r > mx * 0.6); }
-    for (i = 0; i < R.length; i++) { var g = R[i]; q = L.toCam(g.x, g.y, g.z); if (q.z < 10) continue; a = g.t / g.l; r = g.m * Math.sqrt(a) / q.z * V.f; if (r > V.W * 1.5) continue; c.globalAlpha = (1 - a) * 0.8; c.strokeStyle = g.c; c.lineWidth = Math.max(1, (1 - a) * 5 * V.u); c.beginPath(); c.arc(q.sx, q.sy, r, 0, L.TAU); c.stroke(); }
+    F.warm(); for (i = 0; i < R.length; i++) if (R[i].t > 0) wave(R[i]);
     L.norm();
   };
 })(window.L);
@@ -2190,12 +2488,13 @@ window.L = { VERSION: '27.1.1-719b9d', scenes: {} };
     air(node.k, p.atm, lo ? 9 : 22);
     if (L.q.sky) { /* zorza wschodu: powietrze swieci mocniej pod sloncem */ i = L.dirCam(O.sun.x, -A / O.hor * 2 + 0.02, O.sun.z); if (i.z > 0.1) { L.add(); L.glow(i.sx, i.sy, V.f * 0.85, at, 0.55 * (1 - O.sun.y), true); L.glow(i.sx, i.sy, V.f * 0.3, '#fff0d8', 0.4 * (1 - O.sun.y), true); L.norm(); } }
     if (ring(1, n)) {
-      i = mix(p.atm, [30, 40, 60], 0.45); c.fillStyle = rgb(i, 0.46); c.fill();
+      i = mix(p.atm, [30, 40, 60], 0.45); c.fillStyle = rgb(i, 0.46); if (!L.G || !hq || hq.a < 1) c.fill(); /* pod gotowym gruntem z karty nic nie widac */
       if (!hq || hq.a < 1) simple(node.k);
-      if (hq) warp(hq.c, hq.a, node.k === 'talweg' ? 0.6 : 1, haze(node.k, [i[0] * 0.46, i[1] * 0.46, i[2] * 0.46]));
+      if (hq && L.G) L.G.ground(hq, hq.a, !L.q.tex ? 0 : node.k === 'talweg' ? 0.6 : 1, [i[0] * 0.46, i[1] * 0.46, i[2] * 0.46], A, O.hor, G, R, S, tile, TN * TS); else if (hq) warp(hq.c, hq.a, node.k === 'talweg' ? 0.6 : 1, haze(node.k, [i[0] * 0.46, i[1] * 0.46, i[2] * 0.46]));
       if (!lo) { /* odblask slonca */ i = A / Math.max(0.3, O.sun.y); L.add(); flat(cam.x + O.sun.x * i, cam.z + O.sun.z * i, A * 1.1, '#cfe6ff', node.k === 'talweg' ? 0.5 : node.k === 'sellen' ? 0.3 : 0.12, true); L.norm(); }
       ring(1, n); L.add(); c.strokeStyle = at; c.globalAlpha = 0.4; c.lineWidth = 5 * V.u; c.stroke(); c.strokeStyle = '#ffffff'; c.globalAlpha = 0.34; c.lineWidth = 1.3 * V.u; c.stroke(); L.norm();
     }
+    L.net.draw(node, t); /* drogi miedzy miastami i osady leza pod miastami */
     var ord = []; for (i = 0; i < node.lights.length; i++) ord.push([i, L.toCam(O.CITY[i][0], 0, O.CITY[i][1]).z]); ord.sort(function (a, b) { return b[1] - a[1]; });
     function old(i) { city(i, node.lights[i], node.dim, t, burn && burn[i] > 0); }
     if (L.q.city && L.city.draw(node, t, burn, ord, old)) return; for (i = 0; i < ord.length; i++) old(ord[i][0]);
@@ -2329,7 +2628,7 @@ window.L = { VERSION: '27.1.1-719b9d', scenes: {} };
     /* korytarze powietrzne: petle nad dachami i proste przeloty */
     o.lanes.push({ r: 74, y: 78, n: 15, v: 0.021, c: 0 }, { r: 150, y: 52, n: 24, v: -0.013, c: 1 }, { r: 212, y: 40, n: 22, v: 0.011, c: 0 }); for (i = 0; i < 3; i++) { a = an + i * PI / 3 + 0.26; o.lanes.push({ dx: cos(a), dz: sin(a), off: (i - 1) * 46, y: 66 + i * 22, n: 13, v: i % 2 ? 0.045 : -0.05, c: i % 2 }); }
     /* drogi wylotowe wija sie daleko za miasto */
-    o.exit = []; for (i = 0; i < (k === 1 ? 6 : 4); i++) { a = k === 0 ? an + i * PI / 2 : k === 1 ? an + PI / 6 + i * PI / 3 : an + [0, PI, 0.625, PI + 0.625][i]; q = []; x = cos(a) * 288; z = sin(a) * 288; for (j = 0; j < 9; j++) { q.push(x, z); a += (r() - 0.5) * 0.55; x += cos(a) * 62; z += sin(a) * 62; } o.exit.push(q); }
+    o.exit = []; for (i = 0; i < (k === 1 ? 6 : 4); i++) { a = L.net.gate(k, i); q = []; x = cos(a) * 288; z = sin(a) * 288; for (j = 0; j < 9; j++) { q.push(x, z); a += (r() - 0.5) * 0.55; x += cos(a) * 62; z += sin(a) * 62; } o.exit.push(q); }
     /* zajete kafle obrazu gruntu i prog, przy ktorym gasna */
     o.mask = {}; o.thr = []; for (i = 0; i < GN * GN; i++) { x = ((i % GN) + 0.5) / GN * 2 * RT - RT; z = (Math.floor(i / GN) + 0.5) / GN * 2 * RT - RT; o.thr.push(L.clamp(0.97 - den(o, x, z) * 0.62 - r() * 0.34, 0.02, 0.95)); }
     return o;
@@ -2435,23 +2734,27 @@ window.L = { VERSION: '27.1.1-719b9d', scenes: {} };
   /* ---------- przygotowanie po kawalku ---------- */
   var S = null;
   T.STEPS = 12;
-  T.size = function () { return L.q.city > 1 ? 1280 : 768; };
+  T.size = function () { return card() ? 1024 : L.q.city > 1 ? 1280 : 768; }; /* na karte tylko potegi dwojki */
+  function card() { return L.engine && L.engine.on ? L.engine.G : null; }
   function z0(c0) { if (c0) c0.width = c0.height = 1; }
-  function drop() { var k; if (!S) return; for (k = 0; k < S.g.length; k++) if (S.g[k]) { (S.g[k].m || []).forEach(z0); z0(S.g[k].cv); z0(S.g[k].dark); } (S.at || []).concat(S.dome || [], S.sh, S.sp, S.al).forEach(z0); S = null; }
+  function drop() { var k; if (!S) return; L.net.drop(S); (S.mini || []).forEach(z0); if (L.engine && L.engine.G) L.engine.G.cityOff(S); for (k = 0; k < S.g.length; k++) if (S.g[k]) { (S.g[k].m || []).forEach(z0); z0(S.g[k].cv); z0(S.g[k].dark); } (S.at || []).concat(S.dome || [], S.sh, S.sp, S.al).forEach(z0); S = null; }
   T.drop = function () { drop(); z0(LY); LY = null; BL.forEach(function (x) { z0(x.canvas); }); BL = []; BW = 0; ORD.forEach(function (k) { ORB[k].a.forEach(function (q) { if (q) q.forEach(z0); }); }); ORB = {}; ORD = []; }; /* wszystko, takze warstwa i poswiata */
   /* jeden krok pracy; zwraca true, gdy wszystko gotowe */
   T.warm = function (type, cnt) {
-    var q = L.q.city || 0, n = T.size(), P = PALS[type] || PALS.talweg, g, k, x; if (!q) { T.drop(); return false; }
+    var q = (L.glOn() ? L.glLevel() : L.q).city || 0, n = T.size(), P = PALS[type] || PALS.talweg, g, k, x; if (!q) { T.drop(); return false; }
     if (!S || S.type !== type || S.q !== q) { if (S && S.q !== q) T.drop(); drop(); S = { type: type, q: q, g: [], at: null, ak: 0, fade: 0, P: P, drawn: false }; }
     if (S.ak < 3) { S.at = atlas(P, S.ak++, S.at && S.at[0]); return false; } if (!S.dome) { S.dome = domes(P); S.sh = shaft(P.acc, false); S.sp = shaft(P.alt, true); S.al = shaft('#ff3b54', true); return false; }
     for (k = 0; k < cnt; k++) {
-      g = S.g[k] || (S.g[k] = { s: 0 }); if (g.s >= T.STEPS) continue; g.s++; /* 1 plan, 2-4 grunt, 5-7 swiatla, 8 rozmycie, 9 pomniejszenia, 10-12 grunt zgaszony */
+      g = S.g[k] || (S.g[k] = { s: 0 }); if (g.s >= T.STEPS) { if (!card() || card().cityUp(g, S, O, S.at[0], S.dome)) continue; return false; } g.s++; /* 1 plan, 2-4 grunt, 5-7 swiatla, 8 rozmycie, 9 pomniejszenia, 10-12 grunt zgaszony */
       if (g.s === 1) { g.o = plan(k, q > 1); g.cv = L.mk(n, n); } x = (g.cv || g.dark).getContext('2d');
-      if (g.s > 1 && g.s < 5) bodies(x, n, g.o, P, true, g.s - 2); else if (g.s > 4 && g.s < 8) lights(x, n, g.o, P, g.s - 5); else if (g.s === 8) halo(x, n); else if (g.s === 9) { k = half(g.cv); g.m = [g.cv, k]; g.m.push(half(k)); g.m.push(half(g.m[2])); } else if (g.s > 9) { g.dark = g.dark || L.mk(n >> 1, n >> 1); bodies(g.dark.getContext('2d'), n >> 1, g.o, P, false, g.s - 10); }
-      return false;
+      if (g.s > 1 && g.s < 5) bodies(x, n, g.o, P, true, g.s - 2); else if (g.s > 4 && g.s < 8) lights(x, n, g.o, P, g.s - 5); else if (g.s === 8) halo(x, n); else if (g.s === 9 && !card()) { k = half(g.cv); g.m = [g.cv, k]; g.m.push(half(k)); g.m.push(half(g.m[2])); } else if (g.s > 9) { g.dark = g.dark || L.mk(n >> 1, n >> 1); bodies(g.dark.getContext('2d'), n >> 1, g.o, P, false, g.s - 10); }
+      if (g.s === 8) L.net.take(S, k, g.cv); return false;
     }
+    if (!L.net.warm(S, cnt, card())) return false;
+    if (card() && S.at[0].width > 1) S.at.concat(S.dome).forEach(z0);
     return true;
   };
+  T.pal = function (type) { return PALS[type] || PALS.talweg; };
   T.state = function () { return S; }; /* dla testow i galerii */
 
   /* ---------- rysowanie ---------- */
@@ -2513,7 +2816,7 @@ window.L = { VERSION: '27.1.1-719b9d', scenes: {} };
         if (q.r) { a = p * TAU; x = X + cos(a) * q.r; z = Z + sin(a) * q.r; a += (q.v > 0 ? -3.6 : 3.6) / q.r; b = [X + cos(a) * q.r, Z + sin(a) * q.r]; } else { a = (p - 0.5) * 760; x = X + q.dx * a - q.dz * q.off; z = Z + q.dz * a + q.dx * q.off; a = q.v > 0 ? -4.5 : 4.5; b = [x + q.dx * a, z + q.dz * a]; }
         y = G + q.y + 4 * sin(j * 2.3 + t); L.toCam(x, y, z); if (pt.z < 40) continue; a = pt.sx; s = pt.sy; L.toCam(b[0], y, b[1]); if (pt.z < 40) continue; c.moveTo(a, s); c.lineTo(pt.sx, pt.sy); } } c.stroke();
       c.lineWidth = L.clamp(1.9 * V.f / D, 0.7, 2.6 * V.u); c.beginPath(); /* auta na wylotowkach */
-      for (i = 0; i < o.exit.length; i++) for (j = 0; j < 7; j++) { p = ((j + 0.31 * i) / 7 + t * (k ? 0.03 : -0.036) + 9) % 1 * 8; n = Math.floor(p); p -= n; q = o.exit[i]; x = X + q[n * 2] + (q[n * 2 + 2] - q[n * 2]) * p; z = Z + q[n * 2 + 1] + (q[n * 2 + 3] - q[n * 2 + 1]) * p; a = (q[n * 2 + 2] - q[n * 2]) * 0.07; b = (q[n * 2 + 3] - q[n * 2 + 1]) * 0.07; L.toCam(x, O.gy(x, z), z); if (pt.z < 40) continue; y = pt.sx; s = pt.sy; L.toCam(x + a, O.gy(x + a, z + b), z + b); if (pt.z < 40) continue; c.moveTo(y, s); c.lineTo(pt.sx, pt.sy); } c.stroke();
+      for (i = 0; i < o.exit.length; i++) if (!(o.skip >> i & 1)) for (j = 0; j < 7; j++) { p = ((j + 0.31 * i) / 7 + t * (k ? 0.03 : -0.036) + 9) % 1 * 8; n = Math.floor(p); p -= n; q = o.exit[i]; x = X + q[n * 2] + (q[n * 2 + 2] - q[n * 2]) * p; z = Z + q[n * 2 + 1] + (q[n * 2 + 3] - q[n * 2 + 1]) * p; a = (q[n * 2 + 2] - q[n * 2]) * 0.07; b = (q[n * 2 + 3] - q[n * 2 + 1]) * 0.07; L.toCam(x, O.gy(x, z), z); if (pt.z < 40) continue; y = pt.sx; s = pt.sy; L.toCam(x + a, O.gy(x + a, z + b), z + b); if (pt.z < 40) continue; c.moveTo(y, s); c.lineTo(pt.sx, pt.sy); } c.stroke();
     }
     for (i = 0; i < o.items.length; i++) { /* maszty ze swiatlem ostrzegawczym */
       q = o.items[i]; if (!q.mast || on <= q.thr) continue; x = X + q.x; z = Z + q.z; y = O.gy(x, z) + q.h; L.toCam(x, y, z); if (pt.z < 40) continue; a = pt.sx; b = pt.sy; s = V.f / pt.z; L.toCam(x, y + q.mast, z); if (pt.z < 40) continue; c.globalAlpha = 0.75 * al; c.strokeStyle = q.big ? P.alt : '#7f92b0'; c.lineWidth = Math.max(0.5, (q.big ? 1.6 : 0.7) * s); c.beginPath(); c.moveTo(a, b); c.lineTo(pt.sx, pt.sy); c.stroke(); n = 0.5 + 0.5 * sin(t * 2.6 + q.x); spot(pt.sx, pt.sy, (q.big ? 13 : 5.5) * s, q.big ? hit ? '#ff3b54' : P.acc : '#ff5a4a', (q.big ? 0.95 : 0.25 + 0.75 * n * n) * al);
@@ -2547,21 +2850,28 @@ window.L = { VERSION: '27.1.1-719b9d', scenes: {} };
   T.draw = function (node, t, burn, ord, old) {
     var m = L.ctx, i, k, g, o, hp, on, al, hit, P, vis = [], D, s, cx, cy, ok = T.warm(node.k, node.lights.length), top; if (!S) return false; S.fade = !ok ? 0 : S.q > 1 && S.drawn ? Math.min(1, S.fade + 0.04) : 1; S.drawn = true; /* policzone wczesniej, na mapie: od razu nowe */ /* brak choc jednego (np. doszlo trzecie miasto): na chwile wszystkie po staremu */ if (S.fade < 1) for (i = 0; i < ord.length; i++) old(ord[i][0]); if (S.fade <= 0) return true; P = S.P;
     for (i = 0; i < ord.length; i++) { /* od najdalszego; poza ekranem nic nie robimy */
-      k = ord[i][0]; g = S.g[k]; o = g.o; o.X = O.CITY[k][0]; o.Z = O.CITY[k][1]; L.toCam(o.X, O.gy(o.X, o.Z), o.Z); D = L.len(pt.x, pt.y, pt.z); if (pt.z < -RT) continue; s = V.f / Math.max(80, pt.z - 90); cx = pt.sx; cy = pt.sy; if (pt.z > 120 && (cx + 600 * s < 0 || cx - 600 * s > V.W || cy + 420 * s < 0 || cy - 620 * s > V.H)) continue;
+      k = ord[i][0]; g = S.g[k]; o = g.o; o.X = O.CITY[k][0]; o.Z = O.CITY[k][1]; o.skip = L.net.mask(k, ord.length); L.toCam(o.X, O.gy(o.X, o.Z), o.Z); D = L.len(pt.x, pt.y, pt.z); if (pt.z < -RT) continue; s = V.f / Math.max(80, pt.z - 90); cx = pt.sx; cy = pt.sy; if (pt.z > 120 && (cx + 600 * s < 0 || cx - 600 * s > V.W || cy + 420 * s < 0 || cy - 620 * s > V.H)) continue;
       hp = node.lights[k]; on = hp / 100; hit = !!(burn && burn[k] > 0); al = (node.dim ? 0.2 : 1) * (hit ? 0.88 + 0.12 * sin(t * 11) * sin(t * 4.7) : 1); vis.push({ k: k, g: g, on: on, al: al, hit: hit, D: Math.max(D, 120) });
       L.add(); if (hp > 0) { O.pool(o.X, o.Z, 620, P.sky, (0.16 + 0.34 * on) * al * S.fade, true); O.pool(o.X, o.Z, 330, P.st, 0.4 * on * al * S.fade, true); } else O.pool(o.X, o.Z, 260, '#ff4a1c', (0.3 + 0.08 * sin(t * 2.3)) * S.fade, true); L.norm();
       if (hp > 0) roads(o, P, on, al * S.fade, D);
     }
     if (!vis.length) return true;
+    if (L.G) { onCard(m, P, t, vis); } else {
     if (S.q > 1) { if (!LY || LY.width !== L.canvas.width || LY.height !== L.canvas.height) { LY = L.mk(L.canvas.width, L.canvas.height); } c = LY.getContext('2d'); K = V.s; c.setTransform(1, 0, 0, 1, 0, 0); c.globalCompositeOperation = 'source-over'; c.globalAlpha = 1; c.clearRect(0, 0, LY.width, LY.height); } else { c = m; K = V.s; m.save(); }
     bx0 = by0 = 1e9; bx1 = by1 = -1e9;
     for (i = 0; i < vis.length; i++) { g = vis[i]; tiles(g.g, P, g.on, g.al, g.D); top = 190 * V.f / Math.max(90, g.D * 0.8); by0 -= top; solids(g.g, P, g.on, g.al, t, g.D, g.hit); if (g.on > 0) life(g.g, P, g.on, g.al, t, g.hit, g.D); }
-    if (S.q > 1) { bx0 = Math.max(0, Math.floor(bx0)); by0 = Math.max(0, Math.floor(by0)); bx1 = Math.min(V.W, Math.ceil(bx1)); by1 = Math.min(V.H, Math.ceil(by1)); if (bx1 - bx0 > 1 && by1 - by0 > 1) { m.globalAlpha = S.fade; cx = Math.floor(bx0 * K); cy = Math.floor(by0 * K); k = Math.min(LY.width, Math.ceil(bx1 * K)) - cx; s = Math.min(LY.height, Math.ceil(by1 * K)) - cy; if (k > 0 && s > 0) m.drawImage(LY, cx, cy, k, s, cx / K, cy / K, k / K, s / K); m.globalAlpha = 1; al = 0; for (i = 0; i < vis.length; i++) al = Math.max(al, vis[i].al * (vis[i].on > 0 ? 1 : 0.5)); bloom(bx0, by0, bx1, by1, 0.72 * al * S.fade); } } else { m.restore(); m.globalAlpha = 1; }
+    if (S.q > 1) { bx0 = Math.max(0, Math.floor(bx0)); by0 = Math.max(0, Math.floor(by0)); bx1 = Math.min(V.W, Math.ceil(bx1)); by1 = Math.min(V.H, Math.ceil(by1)); if (bx1 - bx0 > 1 && by1 - by0 > 1) { m.globalAlpha = S.fade; cx = Math.floor(bx0 * K); cy = Math.floor(by0 * K); k = Math.min(LY.width, Math.ceil(bx1 * K)) - cx; s = Math.min(LY.height, Math.ceil(by1 * K)) - cy; if (k > 0 && s > 0) m.drawImage(LY, cx, cy, k, s, cx / K, cy / K, k / K, s / K); m.globalAlpha = 1; al = 0; for (i = 0; i < vis.length; i++) al = Math.max(al, vis[i].al * (vis[i].on > 0 ? 1 : 0.5)); bloom(bx0, by0, bx1, by1, 0.72 * al * S.fade); } } else { m.restore(); m.globalAlpha = 1; } }
     for (i = 0; i < vis.length; i++) { g = vis[i]; if (g.on > 0) beams(g.g.o, P, g.on, g.al * S.fade, t, g.hit); if (g.on < 1) ruin(g.g.o, g.on, t, g.D); }
     return true;
   };
+  /* to samo przez WebGL: bryly i grunt z karty, swiatla na wierzchu rysuje ten sam kod */
+  function onCard(m, P, t, vis) {
+    var i, g, al = 0; c = m; K = V.s; m.save(); if (S.q > 1) L.G.bloomFrom();
+    for (i = 0; i < vis.length; i++) { g = vis[i]; L.toCam(g.g.o.X, O.gy(g.g.o.X, g.g.o.Z), g.g.o.Z); L.G.city(S, g.g, g.on, g.al, t, g.hit, g.D, pt.z); if (g.on > 0) life(g.g, P, g.on, g.al * S.fade, t, g.hit, g.D); al = Math.max(al, g.al * (g.on > 0 ? 1 : 0.5)); }
+    if (S.q > 1) L.G.bloomTo(vis, 0.72 * al * S.fade); m.restore(); m.globalAlpha = 1;
+  }
   function roads(o, P, on, al, D) { /* drogi wylotowe, rysowane prosto na gruncie */
-    var m = L.ctx, i, j, q, x, z, p, k; L.add(); m.strokeStyle = P.st; for (k = 0; k < 2; k++) { m.globalAlpha = (k ? 0.55 : 0.16) * al * (0.3 + 0.7 * on); m.lineWidth = L.clamp((k ? 1.8 : 9) * V.f / D, 0.5, (k ? 2 : 11) * V.u); m.beginPath(); for (i = 0; i < o.exit.length; i++) { q = o.exit[i]; p = false; for (j = 0; j < q.length; j += 2) { x = o.X + q[j]; z = o.Z + q[j + 1]; L.toCam(x, O.gy(x, z), z); if (pt.z < 40) { p = false; continue; } if (p) m.lineTo(pt.sx, pt.sy); else m.moveTo(pt.sx, pt.sy); p = true; } } m.stroke(); } L.norm();
+    var m = L.ctx, i, j, q, x, z, p, k; L.add(); m.strokeStyle = P.st; for (k = 0; k < 2; k++) { m.globalAlpha = (k ? 0.55 : 0.16) * al * (0.3 + 0.7 * on); m.lineWidth = L.clamp((k ? 1.8 : 9) * V.f / D, 0.5, (k ? 2 : 11) * V.u); m.beginPath(); for (i = 0; i < o.exit.length; i++) { if (o.skip >> i & 1) continue; /* ta droga prowadzi do sasiedniego miasta: net.js */ q = o.exit[i]; p = false; for (j = 0; j < q.length; j += 2) { x = o.X + q[j]; z = o.Z + q[j + 1]; L.toCam(x, O.gy(x, z), z); if (pt.z < 40) { p = false; continue; } if (p) m.lineTo(pt.sx, pt.sy); else m.moveTo(pt.sx, pt.sy); p = true; } } m.stroke(); } L.norm();
   }
   function ruin(o, on, t, D) { /* pozary i dym nad zniszczonymi dzielnicami */
     var a = o.items, i, j, n = Math.ceil((1 - on) * (S.q > 1 ? 11 : 7)), q, x, y, z, k, f, w; if (D > 2600) n = Math.ceil(n / 2);
@@ -2598,6 +2908,118 @@ window.L = { VERSION: '27.1.1-719b9d', scenes: {} };
   };
 })(window.L);
 
+/* Siec drog i osady.
+   Drogi: swiecace nici miedzy wielkimi miastami, na kazdym urzadzeniu i w obu silnikach tym samym kodem.
+   Osady: male miasteczka rozsiane po reszcie planety i cienkie drogi miedzy nimi. Tylko tam, gdzie miasta sa pelne (L.q.city = 2).
+   Sa ozdoba: nie ma ich w zasadach gry, wrog ich nie atakuje. Gasna razem z wielkim miastem, przy ktorym leza.
+   Na karcie (WebGL) osady to jeden staly bufor i jeden obraz: glfx.js, runNet. Na Canvas rysuje je towns() ponizej. Zmieniasz wyglad tu, zmien i tam. */
+(function (L) {
+  'use strict';
+  var V = L.view, cam = L.cam, O = L.orbit, TAU = L.TAU, PI = Math.PI, pt = L.pt, sin = Math.sin, cos = Math.cos, sqrt = Math.sqrt;
+  var N = L.net = { towns: true /* wylacznik do pomiarow */, MAX: 88, R: 288, STEPS: 11 };
+
+  /* ---------- drogi miedzy wielkimi miastami ----------
+     [miasto, miasto, brama, brama]; brama = numer drogi wylotowej z planu miasta, ktora staje sie poczatkiem nici */
+  var LINK = [[0, 1, 0, 1], [1, 2, 3, 0], [0, 2, 3, 2]], path = [];
+  /* kierunki drog wylotowych; korzysta z nich takze plan miasta */
+  N.gate = function (k, i) { var an = k * 0.8 + 0.35; return k === 0 ? an + i * PI / 2 : k === 1 ? an + PI / 6 + i * PI / 3 : an + [0, PI, 0.625, PI + 0.625][i]; };
+  /* ktore drogi wylotowe miasta k zajmuja nici, gdy miast jest n: maska bitowa */
+  N.mask = function (k, n) { var i, q, m = 0; for (i = 0; i < 3; i++) { q = LINK[i]; if (q[1] >= n) continue; if (q[0] === k) m |= 1 << q[2]; if (q[1] === k) m |= 1 << q[3]; } return m; };
+  /* krzywa z bramy do bramy, lekko wijaca sie; pierwszy i ostatni punkt leza w glebi miasta i sluza tylko prostym miastom */
+  N.path = function (i) {
+    if (path[i]) return path[i]; var q = LINK[i], A = O.CITY[q[0]], B = O.CITY[q[1]], a = N.gate(q[0], q[2]), b = N.gate(q[1], q[3]), R = N.R, x0 = A[0] + cos(a) * R, z0 = A[1] + sin(a) * R, x3 = B[0] + cos(b) * R, z3 = B[1] + sin(b) * R, d = L.len(x3 - x0, z3 - z0, 0), h = Math.min(d * 0.42, 760), n = Math.max(8, Math.round(d / 85)), j, u, v, p = [A[0] + cos(a) * 130, A[1] + sin(a) * 130], x1 = x0 + cos(a) * h, z1 = z0 + sin(a) * h, x2 = x3 + cos(b) * h, z2 = z3 + sin(b) * h, w, nx = -(z3 - z0) / d, nz = (x3 - x0) / d;
+    for (j = 0; j <= n; j++) { u = j / n; v = 1 - u; w = sin(PI * u) * (sin(u * 9 + i * 2) * 0.03 + sin(u * 17 + i) * 0.014) * d; p.push(v * v * v * x0 + 3 * v * v * u * x1 + 3 * v * u * u * x2 + u * u * u * x3 + nx * w, v * v * v * z0 + 3 * v * v * u * z1 + 3 * v * u * u * z2 + u * u * u * z3 + nz * w); }
+    p.push(B[0] + cos(b) * 130, B[1] + sin(b) * 130); return (path[i] = { p: p, a: q[0], b: q[1], d: d });
+  };
+  /* im blizej horyzontu, tym mniej widac; za horyzontem grunt jest juz zasloniety */
+  function dim(d) { return 1 - L.smooth(0.5, 0.97, d / O.hor); }
+  function gp(x, z) { L.toCam(x, O.gy(x, z), z); return pt.z; }
+  function links(node, P, al) {
+    var m = L.ctx, c = node.lights.length, n, i, j, k, l, p, e, on, s, d, step = L.qLevel === 0 ? 2 : 1, len = step === 1 ? 4 : 99, rich = L.q.city, any; L.add(); m.strokeStyle = P.st; if (step === 1) m.lineCap = 'round'; /* na najslabszych cala droga jedna kreska */
+    for (i = 0; i < 3; i++) {
+      if (LINK[i][1] >= c) continue; l = N.path(i); p = l.p; e = p.length / 2 - (rich ? 2 : 1); /* ostatni punkt */ on = Math.min(node.lights[l.a], node.lights[l.b]) / 100; on = (on > 0 ? 0.35 + 0.65 * on : 0.16) * al;
+      for (j = rich ? 1 : 0; j < e; j += len) { /* droga idzie odcinkami: kazdy ma grubosc ze swojej odleglosci */
+        any = false; d = 1e9; m.beginPath(); for (k = j; k <= j + len && k < e + step; k += step) { n = Math.min(k, e); if (gp(p[n * 2], p[n * 2 + 1]) < 40) { any = false; continue; } s = L.len(pt.x, pt.y, pt.z); if (s < d) d = s; if (any) m.lineTo(pt.sx, pt.sy); else m.moveTo(pt.sx, pt.sy); any = true; }
+        if (d > 1e8) continue; s = V.f / d; d = on * dim(d); if (d < 0.02) continue; if (step === 1) { m.globalAlpha = 0.2 * d; m.lineWidth = L.clamp(11 * s, 1.5, 12 * V.u); m.stroke(); } m.globalAlpha = 0.68 * d; m.lineWidth = L.clamp(2.1 * s, 0.7, 2.6 * V.u); m.stroke();
+      }
+    }
+    m.lineCap = 'butt'; L.norm();
+  }
+  function cars(node, P, al, t) { /* auta: biale w jedna strone, w barwie akcentu w druga */
+    var m = L.ctx, n = node.lights.length, i, j, k, l, p, e, c, q, x, z, a, b, y, s; L.add(); m.globalAlpha = 0.95 * al; m.lineWidth = L.clamp(1.9 * V.f / 1500, 0.8, 2.4 * V.u);
+    for (k = 0; k < 2; k++) { m.strokeStyle = k ? P.acc : P.alt; m.beginPath(); for (i = 0; i < 3; i++) { if (LINK[i][1] >= n) continue; l = N.path(i); if (node.lights[l.a] <= 0 || node.lights[l.b] <= 0) continue; p = l.p; e = p.length / 2 - 3; c = Math.round(l.d / (L.q.city > 1 ? 78 : 130));
+      for (j = 0; j < c; j++) { q = ((j + 0.37 * (j * 7 % 5) / 5) / c + t * (k ? 24 : -29) / l.d + 99) % 1 * e; x = Math.floor(q); q -= x; x = (x + 1) * 2; a = p[x + 2] - p[x]; b = p[x + 3] - p[x + 1]; z = p[x + 1] + b * q; x = p[x] + a * q; if (gp(x, z) < 40 || pt.z > 3400) continue; y = pt.sx; s = pt.sy; if (y < -20 || y > V.W + 20 || s < -20 || s > V.H + 20) continue; if (gp(x + a * 0.08, z + b * 0.08) < 40) continue; m.moveTo(y, s); m.lineTo(pt.sx, pt.sy); } } m.stroke(); }
+    L.norm();
+  }
+
+  /* ---------- osady ---------- */
+  function free(D, x, z, c, far) { var i, q, r = L.len(x, z, 0); if (r > 5900) return false; for (i = 0; i < O.CITY.length; i++) { q = O.CITY[i]; if (L.len(x - q[0], z - q[1], 0) < (i < D.cnt ? 720 : 420)) return false; } for (i = 0; i < D.t.length; i++) { q = D.t[i]; if (L.len(x - q.x, z - q.z, 0) < far * c) return false; } return L.planetKit.land(D.type, x, z); }
+  function town(D, r, x, z, size, root) { var i, b = 0, bd = 1e9, d, q = { x: x, z: z, r: size, v: Math.floor(r() * 4), a: r() * TAU, root: root, g: 0, w: [] }; for (i = 0; i < D.cnt; i++) { d = L.len(x - O.CITY[i][0], z - O.CITY[i][1], 0); if (d < bd) { bd = d; b = i; } } q.g = b; d = 6 + Math.floor(size / 9); for (i = 0; i < d; i++) { var a = r() * TAU, e = Math.pow(r(), 0.8) * size * 0.5; q.w.push(x + cos(a) * e, z + sin(a) * e, Math.pow(1 - e / size, 2) * size * (0.1 + r() * 0.3) + 3, 2 + r() * 2.6, Math.floor(r() * 4)); } D.t.push(q); return q; }
+  function road(D, r, x0, z0, x1, z1, g) { var d = L.len(x1 - x0, z1 - z0, 0), n = L.clamp(Math.round(d / 120), 2, 9), i, u, p = [], A = (r() - 0.5) * 0.24 * d, B = (r() - 0.5) * 0.1 * d, nx = -(z1 - z0) / d, nz = (x1 - x0) / d, w; for (i = 0; i <= n; i++) { u = i / n; w = sin(PI * u) * A + sin(TAU * u) * B; p.push(x0 + (x1 - x0) * u + nx * w, z0 + (z1 - z0) * u + nz * w); } D.r.push({ p: p, g: g }); }
+  function dry(D, a, b) { var i, n = 0; for (i = 1; i < 6; i++) if (L.planetKit.land(D.type, a.x + (b.x - a.x) * i / 6, a.z + (b.z - a.z) * i / 6)) n++; return n > 2; }
+  /* kroki: 0 przy drogach, 1-3 rozsiane, 4 polaczenia, 5-9 obraz, 10 bufor na karcie albo pomniejszone obrazy. Ta sama planeta ma zawsze te same osady */
+  function plan(D, S) {
+    var r = D.rng, i, j, k, q, p, x, z, a, m, b, d, T = D.t;
+    if (D.s === 0) {
+      for (k = 0; k < D.cnt; k++) { m = N.mask(k, D.cnt); q = S.g[k].o.exit; for (i = 0; i < q.length; i++) { if (m >> i & 1) continue; p = q[i]; x = O.CITY[k][0] + p[p.length - 2]; z = O.CITY[k][1] + p[p.length - 1]; if (L.planetKit.land(D.type, x, z)) { d = true; for (j = 0; j < T.length; j++) if (L.len(T[j].x - x, T[j].z - z, 0) < 260) d = false; for (j = 0; j < D.cnt; j++) if (L.len(O.CITY[j][0] - x, O.CITY[j][1] - z, 0) < 430) d = false; if (d) town(D, r, x, z, 100 + r() * 50, true); } } }
+      for (i = 0; i < 3; i++) { if (LINK[i][1] >= D.cnt) continue; p = N.path(i).p; m = p.length / 2; for (j = Math.round(m * 0.3); j < m - 4; j += 6) { a = r() < 0.5 ? 1 : -1; x = p[j * 2 + 2] - p[j * 2]; z = p[j * 2 + 3] - p[j * 2 + 1]; d = L.len(x, z, 0); b = 110 + r() * 90; x = p[j * 2] - z / d * b * a; z = p[j * 2 + 1] + (p[j * 2 + 2] - p[j * 2]) / d * b * a; if (!free(D, x, z, 1, 330)) continue; q = town(D, r, x, z, 66 + r() * 40, true); road(D, r, p[j * 2], p[j * 2 + 1], q.x, q.z, q.g); } }
+    } else if (D.s < 4) for (i = 0; i < 70 && T.length < N.MAX; i++) { a = r() * TAU; d = 500 + 4900 * Math.pow(r(), 0.72); x = cos(a) * d; z = sin(a) * d; if (free(D, x, z, 1, 350 + d * 0.06)) town(D, r, x, z, r() < 0.24 ? 125 + r() * 45 : 66 + r() * 44, false); }
+    else if (D.s === 4) { /* drzewo najkrotszych polaczen od osad, ktore juz maja droge */
+      /* kazda wolna osada pamieta najblizsza polaczona (o, od), wiec praca rosnie z kwadratem liczby osad, a nie z szescianem */
+      var left = [], add = function (g) { for (var n = 0; n < left.length; n++) { var e = left[n], h = L.len(e.x - g.x, e.z - g.z, 0); if (h < e.od) { e.od = h; e.o = g; } } };
+      for (i = 0; i < T.length; i++) if (!T[i].root) { T[i].od = 1e9; left.push(T[i]); } for (i = 0; i < T.length; i++) if (T[i].root) add(T[i]);
+      while (left.length && left[0].od < 1e9) { b = 0; for (i = 1; i < left.length; i++) if (left[i].od < left[b].od) b = i; q = left.splice(b, 1)[0]; if (q.od < 1700 && dry(D, q.o, q)) road(D, r, q.o.x, q.o.z, q.x, q.z, q.g); add(q); }
+      for (i = 0; i < T.length; i++) for (j = i + 1; j < T.length; j++) { d = L.len(T[i].x - T[j].x, T[i].z - T[j].z, 0); if (d < 760 && r() < 0.28 && dry(D, T[i], T[j])) road(D, r, T[i].x, T[i].z, T[j].x, T[j].z, T[i].g); }
+    }
+  }
+  /* Osada to miniatura prawdziwego miasta tej planety: ten sam plan ulic, te same swiatla. Kopia schodzi z gotowego gruntu miasta, zanim plotno pojdzie na karte, i zostaje, bo trzecie miasto moze dojsc pozniej */
+  N.take = function (S, k, cv) { var a, c; if (S.q < 2 || !N.towns) return; if (!S.mini) { S.mini = []; S.mini[3] = L.mk(256, 192); S.mini[3].getContext('2d').drawImage(S.at[0], 0, 0, 512, 192, 0, 0, 256, 192); } /* 3: osiem scian */ a = S.mini[k]; if (!a) a = S.mini[k] = L.mk(256, 256); c = a.getContext('2d'); c.clearRect(0, 0, 256, 256); c.drawImage(cv, 0, 0, 256, 256); };
+  /* obraz 1024 x 512: cztery osady po 256, obok cztery sciany wiezowcow (640..) z arkusza elewacji miasta */
+  var CUT = [[0, 1, 0], [1, 0.8, 0.5], [2, 1, 0.2], [0, 0.62, 2.1]], WALL = [0, 2, 5, 7]; /* miasto, jaki kawalek, obrot */
+  function atlas(D, S, v) {
+    if (!v) D.cv = L.mk(1024, 512); var P = S.P, cv = D.cv, c = cv.getContext('2d'), r = L.rng(5171 + v), i, a, d, g, q, o, e = P.deck.join(','), m;
+    if (v < 4) {
+      q = CUT[v]; m = S.mini && S.mini[q[0] % D.cnt]; o = L.mk(256, 256); c = o.getContext('2d'); c.translate(128, 128);
+      g = c.createRadialGradient(0, 0, 0, 0, 0, 122); g.addColorStop(0, 'rgba(' + e + ',0.85)'); g.addColorStop(0.55, 'rgba(' + e + ',0.5)'); g.addColorStop(1, 'rgba(' + e + ',0)'); c.fillStyle = g; c.fillRect(-128, -128, 256, 256);
+      if (m) { c.save(); c.rotate(q[2]); d = 128 / q[1]; c.drawImage(m, -d, -d, 2 * d, 2 * d); c.globalCompositeOperation = 'lighter'; c.globalAlpha = 0.75; c.drawImage(m, -d, -d, 2 * d, 2 * d); c.restore(); }
+      c.globalCompositeOperation = 'lighter'; c.globalAlpha = 0.5; c.drawImage(L.glowSprite(P.st, true), -110, -110, 220, 220); c.globalAlpha = 0.7; c.drawImage(L.glowSprite(P.win, true), -46, -46, 92, 92);
+      for (i = 0; i < 150; i++) { a = r() * TAU; d = Math.pow(r(), 0.65) * 112; e = r(); g = 1 + r() * 1.5; c.globalAlpha = (0.35 + r() * 0.6) * (1 - d / 130); c.fillStyle = e < 0.72 ? P.win : e < 0.9 ? P.alt : P.acc; c.fillRect(cos(a) * d, sin(a) * d, g, g); } /* pojedyncze swiatla rozsypane na obrzezach */
+      c.globalCompositeOperation = 'destination-in'; c.globalAlpha = 1; g = c.createRadialGradient(0, 0, 50, 0, 0, 126); g.addColorStop(0, 'rgba(0,0,0,1)'); g.addColorStop(0.6, 'rgba(0,0,0,0.8)'); g.addColorStop(1, 'rgba(0,0,0,0)'); c.fillStyle = g; c.fillRect(-128, -128, 256, 256);
+      c = cv.getContext('2d'); c.globalAlpha = 1; c.drawImage(o, v % 2 * 256, (v >> 1) * 256); o.width = o.height = 1; return;
+    }
+    for (i = 0; i < 4; i++) { if (S.mini) for (d = 0; d < 2; d++) { c.globalCompositeOperation = d ? 'lighter' : 'source-over'; c.globalAlpha = d ? 0.45 : 1; c.drawImage(S.mini[3], WALL[i] * 32, 0, 32, 192, 640 + i * 96, 8, 40, 240); } c.globalCompositeOperation = 'source-over'; c.globalAlpha = 1; c.fillStyle = i % 2 ? P.alt : P.acc; c.fillRect(640 + i * 96, 8, 40, 6); }
+  }
+  function half(a) { var b = L.mk(a.width >> 1, a.height >> 1); b.getContext('2d').drawImage(a, 0, 0, b.width, b.height); return b; }
+  /* jeden krok pracy; zwraca true, gdy gotowe. S = stan miast z city.js: osady powstaja i znikaja razem z nimi */
+  N.warm = function (S, cnt, card) {
+    var D = S.net; if (S.q < 2 || !N.towns) return true; if (!D || D.cnt !== cnt) { N.drop(S); D = S.net = { type: S.type, cnt: cnt, s: 0, t: [], r: [], rng: L.rng(40487 + cnt * 7 + S.type.charCodeAt(0) * 131 + S.type.length), cv: null, gl: null }; }
+    if (D.s >= N.STEPS) return true; if (D.s < 5) plan(D, S); else if (D.s < 10) atlas(D, S, D.s - 5); else if (card) { card.netUp(D, O); D.cv.width = D.cv.height = 1; } else { D.m = [D.cv, half(D.cv)]; D.m.push(half(D.m[1])); D.m.push(half(D.m[2])); } /* pomniejszone: daleka osada nie migocze */ D.s++; return D.s >= N.STEPS;
+  };
+  N.drop = function (S) { var D = S.net; S.net = null; if (!D) return; if (L.engine && L.engine.G) L.engine.G.netOff(D); if (D.cv) D.cv.width = D.cv.height = 1; (D.m || []).forEach(function (x) { x.width = x.height = 1; }); };
+  function glowOf(node, g) { var h = node.lights[g]; return h > 0 ? 0.45 + 0.55 * h / 100 : 0.1; } /* osada swieci tyle, ile jej wielkie miasto */
+  var FAR = [0, 900, 1600, 2400, 3200, 1e9], MID = [600, 1250, 2000, 2800, 3700];
+  function towns(D, node, al) {
+    var m = L.ctx, T = D.t, i, j, k, q, p, b, s, d, x, y, e, c0, s0, W = V.W, H = V.H, im, z; L.add(); m.strokeStyle = D.st; m.lineCap = 'round';
+    for (b = 0; b < 5; b++) for (k = 0; k < D.cnt; k++) { /* drogi w pieciu przedzialach odleglosci, kazdy z wlasna gruboscia i jasnoscia */
+      e = false; for (i = 0; i < D.r.length; i++) { q = D.r[i]; if (q.g !== k) continue; p = q.p; j = (p.length >> 2) * 2; gp(p[j], p[j + 1]); d = L.len(pt.x, pt.y, pt.z); if (d < FAR[b] || d >= FAR[b + 1] || pt.z < -500 || d > O.hor * 0.95) continue; if (pt.z > 400 && (Math.abs(pt.sx - V.cx) > W * 0.5 + 700 * V.f / pt.z)) continue; if (!e) { e = true; m.beginPath(); } s = false; for (j = 0; j < p.length; j += 2) { if (gp(p[j], p[j + 1]) < 40) { s = false; continue; } if (s) m.lineTo(pt.sx, pt.sy); else m.moveTo(pt.sx, pt.sy); s = true; } }
+      if (!e) continue; d = MID[b]; s = V.f / d; d = al * glowOf(node, k) * dim(d); m.globalAlpha = 0.2 * d; m.lineWidth = Math.max(3, 10 * s); m.stroke(); m.globalAlpha = 0.66 * d; m.lineWidth = Math.max(0.9, 1.9 * s); m.stroke();
+    }
+    L.norm(); m.lineCap = 'butt'; m.save();
+    for (i = 0; i < T.length; i++) {
+      q = T[i]; gp(q.x, q.z); d = L.len(pt.x, pt.y, pt.z); if (pt.z < q.r + 30) continue; s = q.r * V.f / pt.z; x = pt.sx; y = pt.sy; if (x + s < 0 || x - s > W || y + s < 0 || y - s > H || s < 1) continue; e = al * dim(d); if (e < 0.02) continue; c0 = cos(q.a) * q.r; s0 = sin(q.a) * q.r; gp(q.x + c0, q.z + s0); var ax = pt.sx - x, ay = pt.sy - y; gp(q.x - s0, q.z + c0); var bx = pt.sx - x, by = pt.sy - y; b = glowOf(node, q.g);
+      k = s > 110 ? 0 : s > 50 ? 1 : s > 22 ? 2 : 3; im = D.m[k]; z = 256 >> k; m.save(); m.transform(ax, ay, bx, by, x, y); m.globalAlpha = e * b; m.drawImage(im, q.v % 2 * z, (q.v >> 1) * z, z, z, -1, -1, 2, 2); m.restore(); if (d > 1900) continue; m.globalAlpha = e * (0.4 + 0.6 * b); k = d < 500 ? 0 : d < 1000 ? 1 : 2; im = D.m[k]; z = 1 << k;
+      for (j = 0; j < q.w.length; j += 5) { if (gp(q.w[j], q.w[j + 1]) < 40) continue; x = pt.sx; y = pt.sy; s = V.f / pt.z * q.w[j + 3]; L.toCam(q.w[j], O.gy(q.w[j], q.w[j + 1]) + q.w[j + 2], q.w[j + 1]); m.save(); m.transform(s * 2, 0, x - pt.sx, y - pt.sy, pt.sx - s, pt.sy); m.drawImage(im, (640 + q.w[j + 4] * 96) / z, 8 / z, 40 / z, 240 / z, 0, 0, 1, 1); m.restore(); }
+    }
+    m.restore(); m.globalAlpha = 1;
+  }
+  /* wszystko pod wielkimi miastami; wolane z O.draw */
+  N.draw = function (node, t) {
+    var S = L.city.state(), P = L.city.pal(node.k), al = node.dim ? 0.2 : 1, D = S && L.q.city > 1 && S.type === node.k && N.towns ? S.net : null, i;
+    if (D && D.s >= N.STEPS) { D.al = Math.min(1, (D.al || (S.fade >= 1 ? 1 : 0)) + 0.04); D.st = P.st; if (L.G) { if (D.gl) { for (i = 0; i < 3; i++) D.gl.k[i] = i < D.cnt ? glowOf(node, i) : 1; L.G.net(D, al * D.al, O.hor); } } else if (D.cv.width > 1) towns(D, node, al * D.al); }
+    links(node, P, al); if (L.q.city) cars(node, P, al, t);
+  };
+})(window.L);
+
 /* Wielkie wybuchy: klebiaste kule ognia, odlamki, rozpad bazy widziany z orbity i wrak, ktory po niej zostaje */
 (function (L) {
   'use strict';
@@ -2625,8 +3047,8 @@ window.L = { VERSION: '27.1.1-719b9d', scenes: {} };
     var c = L.ctx, k, f, P = puffs()[v & 1]; tone = L.clamp(tone, 0, 4); if (!L.q.hi) tone = Math.round(tone); k = tone | 0; f = tone - k;
     c.save(); c.translate(x, y); c.rotate(rot); c.globalAlpha = a > 1 ? 1 : a; c.drawImage(P[k], -r, -r, r * 2, r * 2); if (f > 0.12) { c.globalAlpha *= f; c.drawImage(P[k + 1], -r, -r, r * 2, r * 2); } c.restore(); c.globalAlpha = 1;
   }
-  B.puff = puff;
-  B.warm = function () { puffs(); L.planetWarm('baza'); };
+  B.puff = puff; B.puffs = puffs;
+  B.warm = function () { puffs(); if (L.qLevel > 0) { L.wave(0); L.wave(1); } L.planetWarm('baza'); };
   /* slup ognia z grzybem; e: x, y, z, t (wiek), sc (wielkosc), s (ziarno), p (slup swiatla z reaktora) */
   B.fire = function (e) {
     var c = L.ctx, n = lv([7, 8, 10, 12]), m = Math.ceil(n * 0.42), fat = L.q.hi ? 1 : 1.35, t = e.t, sc = e.sc, h = sc * 150 * out(t, 1.7), w = sc * (8 + 42 * out(t, 2.2)), i, f, a, p, k, al, q, x0, y0;
@@ -2728,10 +3150,15 @@ window.L = { VERSION: '27.1.1-719b9d', scenes: {} };
     at(0.1, snd('rumble', 0.7)); at(0.9, snd('boom', 0.45, 0.7)); at(1.3, snd('rumble', 0.9, 1.1)); at(1.5, snd('boom', 0.5, 0.8)); at(1.15, snd('jump', 0.6, 1.02)); at(2.0, snd('boom', 0.6, 0.6)); at(T0, snd('blast', 1)); at(T0 + 0.05, snd('big', 0.9, 0.7)); at(T0 + 0.95, snd('arrive', 0.55, 0.6)); if (zen) at(T0 + 2.5, snd('alarm', 1, 0.5)); else at(T0 + 1.2, snd('ok', 0.8));
   };
   B.update = function (dt) { var i; T += dt; for (i = EV.length - 1; i >= 0; i--) if (EV[i].t <= T) { EV[i].f(); EV.splice(i, 1); } return T >= END; };
-  function ring(cx, cy, tau, sp, lift, front, w) { /* fala w plaszczyznie rownika: tyl za baza, przod przed nia */
-    var c = L.ctx, a = L.clamp(1 - tau / 2.3, 0, 1), j, R = sp * (0.25 + tau * 1.5 + tau * tau * 0.8) * lift; if (tau <= 0 || a <= 0 || R > V.W * 4) return;
-    L.add(); for (j = 0; j < 3; j++) { c.save(); c.translate(cx, cy); c.rotate(-0.2); c.scale(1, 0.22); c.beginPath(); c.arc(0, 0, R, front ? 0 : Math.PI, front ? Math.PI : TAU); c.restore(); c.globalAlpha = a * [0.16, 0.42, 1][j]; c.strokeStyle = ['#ff7a2c', '#ffc07a', '#fff8ea'][j]; c.lineWidth = Math.max(1, sp * [0.3, 0.1, 0.022][j] * w * (0.4 + 0.6 * a)); c.stroke(); } L.norm();
+  /* Fale po wybuchu bazy: [opoznienie, zasieg, grubosc, obrot, splaszczenie, barwa, czas gasniecia]. Trzecia to drugi, blekitny wybuch rdzenia, w poprzek pierwszej. */
+  var FALE = [[0, 1, 1, -0.2, 0.22, 0, 2.6], [0.28, 0.66, 0.55, -0.2, 0.22, 0, 2.1], [0.95, 1.25, 0.8, 0.42, 0.3, 1, 2.2]];
+  function ring(cx, cy, t0, sp, e, front) { /* tyl fali za baza, przod przed nia */
+    var c = L.ctx, tau = t0 - e[0], q = L.clamp(1 - tau / e[6], 0, 1), a = q * Math.sqrt(q), j, R = sp * (0.25 + tau * 1.5 + tau * tau * 0.8) * e[1], w = e[2], im, n; if (tau <= 0 || a <= 0.01 || R > V.W * 4) return;
+    L.add(); if (L.qLevel > 0) { im = L.wave(e[5]); n = im.width; c.save(); c.translate(cx, cy); c.rotate(e[3]); c.scale(1, e[4]); c.globalAlpha = a * (L.q.hi ? 1 : 0.8); c.drawImage(im, 0, front ? n / 2 : 0, n, n / 2, -R / 0.925, front ? 0 : -R / 0.925, R * 2 / 0.925, R / 0.925); c.restore(); }
+    for (j = L.qLevel > 0 ? 1 : 0; j < 3; j++) { c.save(); c.translate(cx, cy); c.rotate(e[3]); c.scale(1, e[4]); c.beginPath(); c.arc(0, 0, R, front ? 0 : Math.PI, front ? Math.PI : TAU); c.restore(); c.globalAlpha = a * [0.16, 0.4, 1][j]; c.strokeStyle = (e[5] ? ['#2f7cff', '#7cc4ff', '#f2fbff'] : ['#ff7a2c', '#ffc07a', '#fff8ea'])[j]; c.lineWidth = Math.max(1, sp * [0.3, 0.09, 0.02][j] * w * (0.25 + 0.75 * a)); c.stroke(); } L.norm();
   }
+  /* kula uderzeniowa: kula swiatla rozchodzi sie we wszystkie strony i gasnie; przed wybuchem ta sama fala zapada sie do srodka */
+  function shell(x, y, r, k, a) { var c = L.ctx; if (a < 0.02 || L.qLevel < 1 || r > V.W * 3) return; L.add(); c.globalAlpha = a > 1 ? 1 : a; c.drawImage(L.wave(k), x - r, y - r, r * 2, r * 2); L.norm(); }
   B.draw = function () {
     var c = L.ctx, W = V.W, h = V.H, u = V.u, i, e, p, tau = T - T0, cx, cy, r, k, a, q, n, sh = tau > 0 ? 1.5 * Math.exp(-tau * 1.5) + 0.25 * Math.exp(-Math.abs(tau - 1) * 5) : 0.12 + 0.5 * L.smooth(0.5, T0, T);
     L.basisFrom(cam, Math.sin(T * 0.05) * 0.1, 0, 1, 0); cam.x = cam.y = cam.z = 0; L.drawSky(0); p = L.dirCam(0.05, 0.075, 1); cx = p.sx + L.rand(-1, 1) * sh * 7 * u; cy = p.sy + L.rand(-1, 1) * sh * 7 * u;
@@ -2740,14 +3167,15 @@ window.L = { VERSION: '27.1.1-719b9d', scenes: {} };
       k = L.smooth(0.2, 2.5, T); q = L.smooth(T0 - 0.45, T0, T); r *= 1 - 0.05 * q; L.add(); L.glow(cx, cy, r * (1.45 + k * 0.5), '#ff5a22', 0.2 + k * 0.6, true); L.norm();
       L.drawPlanet('baza', cx, cy, r, 0, null, false, T, true); cracks(cx, cy, r, 0.05 + k * 1.15, q);
       for (i = 0; i < SP.length; i++) { e = SP[i]; a = (T - e.t) / 0.95; if (a < 0 || a > 1) continue; n = r * e.s * (0.5 + 1.5 * out(a, 3)); puff(cx + e.x * r * (1 + a * 0.06), cy + e.y * r * (1 + a * 0.06), n, a * 4, 1 - a * a, e.a + a, i); if (a < 0.4) { L.add(); L.glow(cx + e.x * r, cy + e.y * r, n * 2.6, '#ffb04a', (1 - a / 0.4) * 0.9, true); L.norm(); } }
-      if (q > 0) { /* zar przebija skorupe */ L.add(); for (i = 0; i < 9; i++) { c.save(); c.translate(cx, cy); c.rotate(i * 0.72 + T * 0.22 + Math.sin(i * 7) * 0.3); c.globalAlpha = q * (0.45 + 0.35 * Math.sin(i * 3.1)); n = r * (1 + 3.6 * q); a = r * (0.1 + 0.07 * Math.sin(i * 5)); c.drawImage(L.glowSprite('#ffd9a0', true), 64, 0, 64, 128, 0, -a, n, a * 2); c.restore(); } L.glow(cx, cy, r * 1.25, '#ffe9c8', q * 0.95, true); L.norm(); }
+      if (q > 0) { /* zar przebija skorupe */ L.add(); for (i = 0; i < 9; i++) { c.save(); c.translate(cx, cy); c.rotate(i * 0.72 + T * 0.22 + Math.sin(i * 7) * 0.3); c.globalAlpha = q * (0.45 + 0.35 * Math.sin(i * 3.1)); n = r * (1 + 3.6 * q); a = r * (0.1 + 0.07 * Math.sin(i * 5)); c.drawImage(L.glowSprite('#ffd9a0', true), 64, 0, 64, 128, 0, -a, n, a * 2); c.restore(); } L.glow(cx, cy, r * 1.25, '#ffe9c8', q * 0.95, true); L.norm(); shell(cx, cy, r * (3.4 - 2.5 * q), 1, 0.85 * q); }
     } else {
       k = Math.exp(-tau * 0.85); L.add(); L.glow(cx, cy, r * (2 + 3.2 * out(tau, 1.6)), '#ff6a2a', k, true); L.glow(cx, cy, r * (1.6 + 1.5 * out(tau, 2)), '#ffc46b', Math.exp(-tau * 1.5), true); L.norm();
-      ring(cx, cy, tau, r, 1, false, 1); ring(cx, cy, tau - 0.28, r, 0.7, false, 0.55); pieces(SH, cx, cy, r, tau, false, k); /* SH z B.start: zmiana jakosci w trakcie nie podmienia kawalkow */
+      for (i = 0; i < 3; i++) ring(cx, cy, tau, r, FALE[i], false); shell(cx, cy, r * (0.9 + 3.6 * out(tau, 1.05)), 0, 0.75 * Math.exp(-tau * 1.15)); pieces(SH, cx, cy, r, tau, false, k); /* SH z B.start: zmiana jakosci w trakcie nie podmienia kawalkow */
       n = lv([7, 9, 16, 22]); for (i = 0; i < n; i++) { a = i * 2.39996; q = Math.sqrt((i + 0.5) / n); e = 0.12 + 1.15 * out(tau, 1.35) * q; puff(cx + Math.cos(a) * r * e, cy + Math.sin(a) * r * e * 0.9, r * (0.34 + 0.5 * out(tau, 1.2)), tau * 1.55 + q * 1.1 - (i % 4) * 0.25, L.clamp(1 - (tau - 1.1) / 2.9, 0.12, 0.95), a + tau * (i & 1 ? 0.35 : -0.35), i); }
       L.add(); L.glow(cx, cy, r * (1.1 - 0.5 * out(tau, 0.8)), '#fff0c8', L.clamp(1.3 - tau * 0.55, 0.35, 1), true); L.norm();
       if (zen && tau > 2.2) { e = L.smooth(2.2, 5.3, tau); q = L.dirCam(0.05, 0.075, 1); L.add(); L.glow(cx, cy, r * 1.1, '#ff3a4a', L.clamp((tau - 2.2) * 2, 0, 0.7), true); L.norm(); L.drawModel(L.models.zenit, 75 - 20 * e, 112 - 62 * e, L.lerp(1500, 520, e), ZB, 74, 0, L.clamp(1 - (tau - 2.2), 0, 1) * 0.6, L.clamp((tau - 2.2) * 2.5, 0, 1), L.lightCam({ x: 0.2, y: 0.5, z: 0.4 })); }
-      pieces(SH, cx, cy, r, tau, true, k); ring(cx, cy, tau, r, 1, true, 1); ring(cx, cy, tau - 0.28, r, 0.7, true, 0.55); sparks(cx, cy, r, tau);
+      pieces(SH, cx, cy, r, tau, true, k); for (i = 0; i < 3; i++) ring(cx, cy, tau, r, FALE[i], true); shell(cx, cy, r * 5.2 * out(tau - 0.95, 1.3), 1, tau > 0.95 ? 0.5 * Math.exp(-(tau - 0.95) * 1.5) : 0);
+      if (tau < 1.3 && L.q.hi) { /* poziomy blysk jak w obiektywie */ a = Math.exp(-tau * 2.6); L.add(); c.globalAlpha = a; c.drawImage(L.glowSprite('#ffd9a0', true), cx - W * (0.5 + 0.5 * a), cy - r * 0.2 * a, W * (1 + a), r * 0.4 * a); L.norm(); } sparks(cx, cy, r, tau);
       a = Math.exp(-tau * 3.4); if (a > 0.02) { c.globalAlpha = a; c.fillStyle = '#fff6e6'; c.fillRect(0, 0, W, h); c.globalAlpha = 1; }
     }
     if (T < 0.6) { c.globalAlpha = 1 - T / 0.6; c.fillStyle = '#fff1dc'; c.fillRect(0, 0, W, h); c.globalAlpha = 1; }
@@ -2767,18 +3195,19 @@ window.L = { VERSION: '27.1.1-719b9d', scenes: {} };
   'use strict';
   var V = L.view, C = L.col, I = L.inp, H = L.hud, F = L.fx, X = L.sim, cam = L.cam;
   var T = {
-    grot: { hp: 20, sp: 118, sc: 20, dmg: 8, agil: 1.8, cd: [1.7, 3.1], pts: 100, rc: '#ff6a4a', col: '#ff6a4a', fl: 15 },
-    widmo: { hp: 20, sp: 165, sc: 20, dmg: 8, agil: 2, cd: [1.5, 2.8], pts: 180, rc: '#ff5ad0', col: '#ff5ad0', fl: 19 },
-    siewca: { hp: 70, sp: 62, sc: 22, dmg: 0, agil: 1, cd: [3, 4.2], pts: 260, rc: '#ffd24a', col: '#ffd24a', fl: 11 },
-    bastion: { hp: 130, sp: 64, sc: 33, dmg: 9, agil: 0.8, cd: [0.5, 0.7], pts: 500, rc: '#ffa040', col: '#ffa040', fl: 6, big: true, wings: [3, 2.6] },
-    zenit: { hp: 760, sp: 46, sc: 74, dmg: 10, agil: 0.5, cd: [0.85, 1.1], pts: 0, rc: '#ff4a6a', col: '#ff4a6a', fl: 3.4, big: true, wings: [5, 5] }
+    grot: { hp: 20, sp: 118, sc: 20, dmg: 8, agil: 1.8, cd: [1.7, 3.1], pts: 100, rc: '#ff6a4a', col: '#ff6a4a', fl: 15, near: 115, dash: 260, out: 170 /* odskok od gracza (slip): z jakiej odleglosci, jak szybko i jak daleko przed jego dziob */ },
+    widmo: { hp: 20, sp: 165, sc: 20, dmg: 8, agil: 2, cd: [1.5, 2.8], pts: 180, rc: '#ff5ad0', col: '#ff5ad0', fl: 19, near: 120, dash: 300, out: 180 },
+    siewca: { hp: 52, sp: 62, sc: 22, dmg: 0, agil: 1, cd: [9, 9], pts: 260, rc: '#ffd24a', col: '#ffd24a', fl: 11, near: 105, dash: 230, out: 170, run: 96, far: 150, wings: [2, 2.2] /* wings = pancerz: ile sekund zamkniety i otwarty */ },
+    bastion: { hp: 130, sp: 64, sc: 33, dmg: 9, agil: 0.8, cd: [0.5, 0.7], pts: 500, rc: '#ffa040', col: '#ffa040', fl: 6, big: true, near: 170, dash: 300, out: 260, run: 104, far: 240, wings: [3, 2.6] },
+    zenit: { hp: 1050, sp: 46, sc: 74, dmg: 10, agil: 0.5, cd: [0.85, 1.1], pts: 0, rc: '#ff4a6a', col: '#ff4a6a', fl: 3.4, big: true, boss: true, wings: [5, 5], run: 125, far: 500 }, /* run, far: predkosc ucieczki i dystans, ktory okret trzyma */
+    hetman: { hp: 400, sp: 50, sc: 60, dmg: 4.5, agil: 0.9, cd: [9, 9], pts: 5000, rc: '#c79bff', col: '#c79bff', fl: 3, big: true, boss: true, wings: [3.4, 4.4], run: 165, far: 560 }
   };
   L.types = T;
   L.spaceStat = { hits: 0, shots: 0, taken: 0 };
   var BV = 1150, SUN = { x: -0.66, y: 0.36, z: 0.66 }, LIGHT = { x: -0.55, y: 0.62, z: -0.56 }; /* ustawiane przy wejsciu: slonce stoi gdzie indziej nad kazda planeta */
-  var P = L.pl = {}, E = [], B = [], EB = [], FL = [], DUST = [], seen = {}, node = null, t = 0, heat = 0, hot = false, cd = 0, side = 1, tgt = null, charge = null, cleared = false, st = null, dying = 0, tut = {}, arr = 0, beam = 0, O = L.orbit, low = false, burn = [], lit = [], told = {}, stg = 0, end = 0;
+  var P = L.pl = {}, E = [], B = [], EB = [], FL = [], DUST = [], seen = {}, node = null, t = 0, heat = 0, hot = false, cd = 0, side = 1, tgt = null, charge = null, cleared = false, st = null, dying = 0, tut = {}, arr = 0, beam = 0, O = L.orbit, low = false, burn = [], lit = [], told = {}, stg = 0, end = 0, cmd = -1, W = [];
   var Z = L.scenes.space = {};
-  Z.state = function () { return { E: E, B: B, EB: EB, FL: FL, P: P, node: node, heat: heat, charge: charge, dying: dying, target: tgt, burn: burn }; };
+  Z.state = function () { return { E: E, W: W, B: B, EB: EB, FL: FL, P: P, node: node, heat: heat, charge: charge, dying: dying, target: tgt, burn: burn, cmd: cmd }; };
   L.fighting = function () { return E.length > 0; };
 
   function basisFrom(o, fx, fy, fz, roll) {
@@ -2791,8 +3220,9 @@ window.L = { VERSION: '27.1.1-719b9d', scenes: {} };
   }
   L.basisFrom = basisFrom;
 
+  var EASE = [0.65, 0.7, 0.85]; /* Bastion odskakuje, wiec trafia sie go z dalsza: na latwiejszych poziomach ma za to cienszy kadlub */
   function spawn(k, x, y, z, state, grp, sid) {
-    var d = T[k], e = { k: k, x: x, y: y, z: z, vx: 0, vy: 0, vz: 1, hp: d.hp * (k === 'zenit' ? X.dm() : k === 'bastion' && low ? L.clamp(1 + 0.09 * L.S.night, 1, 1.5) : 1), st: state, t: L.rand(1.5, 4), cd: L.rand(1, 3), ph: Math.random() * 9, b: {}, rc: d.rc, big: d.big, fl: 0, grp: grp, sid: sid, ox: 0, oy: 0, oz: 0, open: !d.wings, w: 0, rl: 0, cx: x, cy: y, cz: z, a: 1 };
+    var d = T[k], e = { k: k, x: x, y: y, z: z, vx: 0, vy: 0, vz: 1, hp: k === 'hetman' ? X.cmdHp() : d.hp * (k === 'zenit' ? X.dm() : k === 'bastion' ? (low ? L.clamp(1 + 0.09 * L.S.night, 1, 1.5) : 1) * EASE[L.S.diff] : 1), st: state, t: L.rand(1.5, 4), cd: L.rand(1, 3), ph: Math.random() * 9, b: {}, rc: d.rc, big: d.big, fl: 0, grp: grp, sid: sid, ox: 0, oy: 0, oz: 0, open: !d.wings, w: 0, rl: 0, cx: x, cy: y, cz: z, a: 1 };
     e.max = e.hp; basisFrom(e.b, 0, 0, -1, 0); E.push(e); return e;
   }
   Z.spawn = spawn;
@@ -2805,7 +3235,7 @@ window.L = { VERSION: '27.1.1-719b9d', scenes: {} };
         q = first ? 950 : 1250; var bx = first ? 0 : P.x, bz = first ? 0 : P.z;
         var e = spawn(s.units[j], bx + Math.sin(a) * q + L.rand(-190, 190), (first ? -60 : P.y) + L.rand(-130, 130), bz + Math.cos(a) * q + L.rand(-140, 140), first ? 'feed' : 'attack', s.units, s.id);
         if (first) e.t = (amb ? 7 : 2) + Math.random() * 3.5;
-        if (low && T[e.k].wings) { /* duzy statek czeka wysoko z tylu, az padnie oslona */
+        if (low && T[e.k].big) { /* duzy statek czeka wysoko z tylu, az padnie oslona */
           q = first ? 1380 : 1450; e.x = e.cx = Math.sin(a) * q + (big % 2 ? -1 : 1) * (150 + big * 120); e.z = e.cz = Math.cos(a) * q; e.y = e.cy = 210 + big * 50; big++;
           e.st = 'siege'; e.sg = 'wait'; e.open = false; e.pt = (first ? 38 : 30) + (amb ? 8 : 0); e.ct = 0;
         }
@@ -2819,12 +3249,13 @@ window.L = { VERSION: '27.1.1-719b9d', scenes: {} };
     }
   }
   Z.enter = function (o) {
-    o = o || {}; node = X.node(L.S.loc); low = node.t === 'world'; SUN = L.sky.sunOf(node); LIGHT = L.sky.lightOf(SUN); O.sun = SUN; L.planetWarm('s:' + L.sky.of(node)); burn = []; told = {}; t = 0; E = []; B = []; EB = []; FL = []; seen = {}; heat = 0; hot = false; tgt = null; charge = null; cleared = false; dying = 0; end = 0; arr = o.arrive ? 1 : 0;
-    F.reset(); H.hintK = null; H.mapPulse = false;
+    o = o || {}; node = X.node(L.S.loc); low = node.t === 'world'; SUN = L.sky.sunOf(node); LIGHT = L.sky.lightOf(SUN); O.sun = SUN; L.sky.warm(node); burn = []; told = {}; t = 0; E = []; W = []; B = []; EB = []; FL = []; seen = {}; heat = 0; hot = false; tgt = null; charge = null; cleared = false; dying = 0; end = 0; arr = o.arrive ? 1 : 0;
+    F.reset(); F.hor = low; H.hintK = null; H.mapPulse = false;
     P.x = P.y = P.z = 0; P.fx = 0; P.fy = 0; P.fz = 1; P.rx = 1; P.ry = 0; P.rz = 0; P.ux = 0; P.uy = 1; P.uz = 0; P.sp = o.arrive ? 420 : 70; P.sx = P.sy = 0; P.inv = 1.2;
     var i; DUST = []; for (i = 0; i < 36; i++) DUST.push([L.rand(-260, 260), L.rand(-260, 260), L.rand(-260, 260)]);
-    stg = 0; if (low) { rot(0, -0.15, 0); lit = node.lights.slice(); L.planetWarm('g:' + node.k); }
-    sync(true, o.ambush);
+    stg = 0; if (low) { rot(0, -0.15, 0); lit = node.lights.slice(); }
+    cmd = node.t === 'void' && (i = X.swarm(node.sid)) && i.cmd !== 0 ? 0 : -1;
+    sync(true, o.ambush); if (node.t === 'void') H.msg(L.t(cmd < 0 ? 'e_meet0' : 'e_meet'), C.en, 5);
     if (o.ambush && E.length) { H.msg(L.t('surprise'), C.acc); }
     if (!E.length) cleared = true;
     st = node.t === 'dock' ? { x: 0, y: 30, z: 620 } : null;
@@ -2870,30 +3301,49 @@ window.L = { VERSION: '27.1.1-719b9d', scenes: {} };
     if (best) { ax = best.x; ay = best.y; az = best.z; }
     side = -side;
     var ox = P.x + P.rx * 7 * side - P.ux * 6, oy = P.y + P.ry * 7 * side - P.uy * 6, oz = P.z + P.rz * 7 * side - P.uz * 6, dx = ax - ox, dy = ay - oy, dz = az - oz, l = L.len(dx, dy, dz);
-    B.push({ x: ox, y: oy, z: oz, dx: dx / l, dy: dy / l, dz: dz / l, l: 1.15 }); L.audio.play('lance', 0.5); tut.shots++;
+    B.push({ x: ox, y: oy, z: oz, dx: dx / l, dy: dy / l, dz: dz / l, l: 1.15 }); F.muzzle(side); L.audio.play('lance', 0.5); tut.shots++;
     heat += 0.062; L.S.oil = Math.max(0, L.S.oil - 0.03);
     if (heat >= 1) { hot = true; L.audio.play('overheat', 0.7); }
   }
   Z.mines = [];
-  function kill(e) {
+  /* wrak: trafiony mysliwiec nie znika od razu, tylko spada korkociagiem, ciagnie dym i wybucha o grunt albo w locie.
+     Dla zasad gry juz nie istnieje (nie ma go w E), W sluzy tylko do pokazania upadku */
+  var MAXW = 5;
+  function wreck(e, d) {
+    F.boom(e.x, e.y, e.z, d.sc * 0.55, '#ffb04a'); F.burst(e.x, e.y, e.z, 12, d.sc * 3, 1, d.sc * 0.16, ['#dfe9f2', d.col]); L.audio.play('hit', 0.9, 0.6); L.audio.play('boom', 0.45, 1.25);
+    e.l = low ? L.rand(2.4, 3.6) : L.rand(1.3, 2.2); e.fl = e.ping = 0; e.a = 1; e.sm = 0; e.rt = L.rand(4, 7) * (Math.random() < 0.5 ? -1 : 1); e.ph = Math.random() * 6; if (low) e.vy += 24; W.push(e); if (W.length > (L.qLevel ? MAXW : 2)) crash(W[0]);
+  }
+  function crash(e, flat) {
+    var i = W.indexOf(e), d = T[e.k]; if (i >= 0) W.splice(i, 1); F.boom(e.x, e.y, e.z, d.sc * 1.25, d.col, flat); F.burst(e.x, e.y, e.z, 20, d.sc * 2.8, 1.5, d.sc * 0.2, ['#dfe9f2', d.col]);
+    for (i = 0; i < 5; i++) F.smoke(e.x + L.rand(-12, 12), e.y + L.rand(0, 14), e.z + L.rand(-12, 12), L.rand(-20, 20), L.rand(6, 40), L.rand(-20, 20), 1.7, d.sc * 0.8); i = L.len(e.x - P.x, e.y - P.y, e.z - P.z); L.audio.play('boom', L.clamp(1.1 - i / 1800, 0.25, 0.9));
+  }
+  function falling(dt) {
+    var i, e, h, c, s, q = L.q.parts > 100 ? 0.05 : L.qLevel ? 0.1 : 0.17; for (i = W.length - 1; i >= 0; i--) {
+      e = W[i]; e.l -= dt; e.ph += e.rt * dt; c = Math.cos(e.ph) * 70 * dt; s = Math.sin(e.ph) * 70 * dt; if (low) e.vy -= 120 * dt; e.vx += c; e.vz += s; if (!low) e.vy += s; e.x += e.vx * dt; e.y += e.vy * dt; e.z += e.vz * dt; basisFrom(e.b, e.vx, e.vy, e.vz, e.ph * 1.3); e.w = 0.5 + 0.5 * Math.sin(e.ph * 2.3);
+      e.sm += dt; if (e.sm > q) { e.sm = 0; F.smoke(e.x - e.b.fx * 14, e.y - e.b.fy * 14, e.z - e.b.fz * 14, e.vx * 0.18 + L.rand(-7, 7), e.vy * 0.18 + 10, e.vz * 0.18 + L.rand(-7, 7), L.q.parts > 100 ? 1.9 : 1.3, T[e.k].sc * 0.55); if (Math.random() < 0.5) F.part(e.x, e.y, e.z, L.rand(-40, 40), L.rand(-30, 50), L.rand(-40, 40), 0.5, 3.4, '#ffb04a', 1.2); }
+      h = low ? O.alt(e.x, e.y, e.z) : 99; if (h < 10) { e.y -= h - 10; crash(e, true); F.ring(e.x, e.y, e.z, 150, '#ffb08a', 0.6); } else if (e.l <= 0) crash(e);
+    }
+  }
+  function kill(e, now) {
     var i = E.indexOf(e), d = T[e.k]; if (i < 0) return; E.splice(i, 1);
-    F.boom(e.x, e.y, e.z, d.sc * 1.1, d.col); F.burst(e.x, e.y, e.z, 20, d.sc * 2.8, 1.5, d.sc * 0.2, ['#dfe9f2', d.col]);
-    L.audio.play(d.big ? 'big' : 'boom', 0.9); L.S.score += d.pts; X.kill(e.grp, e.k); if (tgt === e) tgt = null;
+    if (!d.big && !now && Math.random() < 0.8) wreck(e, d); else { F.boom(e.x, e.y, e.z, d.sc * 1.1, d.col); F.burst(e.x, e.y, e.z, 20, d.sc * 2.8, 1.5, d.sc * 0.2, ['#dfe9f2', d.col]); L.audio.play(d.big ? 'big' : 'boom', 0.9); }
+     L.S.score += d.pts; X.kill(e.grp, e.k); if (tgt === e) tgt = null;
     if (e.sg && !L.opt.seen.siege) { L.opt.seen.siege = true; L.saveOpt(); }
+    if (e.k === 'hetman') { L.opt.seen.cmd = true; L.saveOpt(); X.cmdDead(node.sid); H.shake = 1; H.flash = 1; H.flashCol = d.col; P.inv = Math.max(P.inv, 1.2); EB.length = 0; L.audio.play('blast', 0.8); F.ring(e.x, e.y, e.z, 560, d.col, 1.5); F.ring(e.x, e.y, e.z, 300, '#f6ecff', 0.9); F.boom(e.x, e.y, e.z, d.sc * 1.9, '#ffd27a'); }
     if (e.k === 'zenit') { /* okret flagowy rozpada sie na oczach gracza, a reszta eskadry gasnie razem z nim */
       X.queenDead(node); H.flash = 1; H.flashCol = C.acc; H.shake = 1; P.inv = 9; EB.length = 0; Z.mines.length = 0; L.audio.play('blast', 0.9);
-      F.ring(e.x, e.y, e.z, 620, '#ffb08a', 1.6); F.ring(e.x, e.y, e.z, 340, '#fff1dc', 1); F.boom(e.x, e.y, e.z, d.sc * 2, '#ffd27a'); for (i = E.length - 1; i >= 0; i--) kill(E[i]);
+      F.ring(e.x, e.y, e.z, 620, '#ffb08a', 1.6); F.ring(e.x, e.y, e.z, 340, '#fff1dc', 1); F.boom(e.x, e.y, e.z, d.sc * 2, '#ffd27a'); for (i = E.length - 1; i >= 0; i--) kill(E[i], true);
     }
   }
   function damage(e, d, flare) {
-    if (!e.open && (!flare || e.sg)) { if (e.sg && !told.shut) { told.shut = 1; H.msg(L.t('shut'), C.en, 3.4); } L.audio.play('shield', 0.35, 1.5); e.ping = 0.5; F.burst(e.x, e.y, e.z, 4, 50, 0.3, 4, ['#ffd9a8']); return; }
+    if (!e.open && (!flare || e.sg)) { if (e.k === 'siewca' && !told.sow) { told.sow = 1; H.msg(L.t('sow'), C.en, 3); } if (e.sg && !told.shut) { told.shut = 1; H.msg(L.t('shut'), C.en, 3.4); } L.audio.play('shield', 0.35, 1.5); e.ping = 0.5; F.burst(e.x, e.y, e.z, 4, 50, 0.3, 4, ['#ffd9a8']); return; }
     e.hp -= d; e.fl = 1; L.audio.play('hit', 0.5); if (e.st === 'feed') { e.st = 'attack'; }
-    if (e.hp <= 0) kill(e);
+    if (e.hp <= 0) kill(e, flare); /* torpeda rozrywa od razu, laser straca */
   }
   function blast(f) {
     var i, e, d, k = 1 + 0.35 * X.up('lure'), r = 185 * k;
     F.boom(f.x, f.y, f.z, 34, '#4fd2ff'); F.ring(f.x, f.y, f.z, r, '#a8ecff', 0.6); L.audio.play('big', 0.8, 1.3); H.shake = Math.min(1, H.shake + 0.25);
-    for (i = E.length - 1; i >= 0; i--) { e = E[i]; d = L.len(e.x - f.x, e.y - f.y, e.z - f.z) - T[e.k].sc; if (d < r) { if (e.sg) { if (e.open) { if (e.sg === 'beam' || e.sg === 'charge') H.msg(L.t('beamCut'), C.acc, 2); e.sg = 'stun'; e.ct = 3.6; } } else if (T[e.k].wings) { e.open = true; e.wt = 4.5; } damage(e, 95 * (1 - 0.55 * Math.max(0, d) / r), true); } }
+    for (i = E.length - 1; i >= 0; i--) { e = E[i]; d = L.len(e.x - f.x, e.y - f.y, e.z - f.z) - T[e.k].sc; if (d < r) { if (e.sg) { if (e.open) { if (e.sg === 'beam' || e.sg === 'charge') H.msg(L.t('beamCut'), C.acc, 2); e.sg = 'stun'; e.ct = 3.6; } } else if (T[e.k].wings) { e.open = true; e.wt = 4.5; if (e.k === 'hetman') { if (e.sq > 0) H.msg(L.t('wirCut'), C.acc, 2); e.sq = -1.6; e.sn = 0; } } damage(e, 95 * (1 - 0.55 * Math.max(0, d) / r), true); } }
     for (i = Z.mines.length - 1; i >= 0; i--) { e = Z.mines[i]; if (L.len(e.x - f.x, e.y - f.y, e.z - f.z) < r) { F.boom(e.x, e.y, e.z, 9, '#ffd24a'); Z.mines.splice(i, 1); } }
   }
   function spit(e, aim) {
@@ -2905,19 +3355,85 @@ window.L = { VERSION: '27.1.1-719b9d', scenes: {} };
      etap 1: duzy statek czeka (wait), dopoki zyja mysliwce z jego eskadry albo skonczy sie jego cierpliwosc;
      etap 2: leci nad miasto (go), laduje i tuz przed strzalem otwiera pancerz (charge), pali (beam), zamyka sie i zmienia cel. Torpeda oglusza go w otwarciu (stun). */
   function cover(sid) { var i, n = 0; for (i = 0; i < E.length; i++) if (!E[i].big && (sid === undefined || E[i].sid === sid)) n++; return n; }
+  function swarm(sid) { var l = X.swarmsAt(node.id), i; for (i = 0; i < l.length; i++) if (l[i].id === sid) return l[i]; return null; }
+  function waveText(s) { var n = s.wave || 1, m = n + (s.waves ? s.waves.length : 0); return m < 2 ? L.t('st1') : L.t('wave').replace('#', n).replace('@', m); }
+  function escort() { for (var i = 0, s; i < E.length; i++) if (E[i].sg === 'wait' && (s = swarm(E[i].sid))) return waveText(s); return L.t('st1'); } /* tytul tabliczki, dopoki Bastion czeka */
+  function bases() { var i, n = 0; for (i = 0; i < E.length; i++) if (E[i].sg && E[i].sg !== 'wait') n++; return n > 1 ? L.t('st2n').replace('#', n) : L.t('st2'); }
+  /* nastepna fala wylatuje z Bastionu, gdy z poprzedniej zostal najwyzej jeden mysliwiec; po chwili, zeby gracz zlapal oddech. Zniszczony Bastion juz nikogo nie wypusci. Zwraca true, dopoki fala jest w drodze */
+  function launch(e, dt) {
+    var s = swarm(e.sid), w, i, k; if (!s || !s.waves || !s.waves.length || cover(e.sid) > 1) { e.lw = 0; return false; }
+    for (i = 0; E[i].k !== 'bastion' || E[i].sid !== e.sid; i++); if (E[i] !== e) return true; /* przy kilku Bastionach fale wypuszcza pierwszy */
+    e.lw = (e.lw || 0) + dt; if (e.lw < 1.5) return true; e.lw = 0; w = s.waves.shift(); s.wave = (s.wave || 1) + 1; for (i = 0; i < E.length; i++) if (E[i].sg === 'wait' && E[i].sid === e.sid) E[i].pt = Math.max(E[i].pt, 32);
+    for (i = 0; i < w.length; i++) { s.units.push(w[i]); k = spawn(w[i], e.x + (i - (w.length - 1) / 2) * 62, e.y - 34 - i % 2 * 22, e.z, 'attack', s.units, s.id); k.ds = 4; }
+    F.ring(e.x, e.y - 20, e.z, 150, T.bastion.col, 0.8); H.msg(waveText(s), C.en, 2.6); L.audio.play('alarm', 0.55, 1.15); return true;
+  }
+  /* ---------- okret dowodzenia ----------
+     Pilnuje eskadr w drodze: wychodzi z nadprzestrzeni, gdy padna Bastiony przechwyconej eskadry albo gdy walka sie przeciaga.
+     Pancerz otwiera tylko po to, zeby strzelic: najpierw laduje (e.sq rosnie od 0), potem wypuszcza spirale pociskow. cmd: -1 = nie przyleci, inaczej licznik sekund. */
+  var WIR = 26, LAD = 1, SB = {}, WC = ['#b45aff', '#ffc24a', '#fff2e0'];
+  function command(dt) {
+    var i, n = 0, e, s, a, r = 1000; if (cmd < 0) return; cmd += dt; for (i = 0; i < E.length; i++) if (E[i].k === 'bastion') n++;
+    if (cmd < 36) { if (!n && cmd > 2) cmd = Math.max(cmd, 34.6); return; } cmd = -1; s = X.swarm(node.sid); a = Math.atan2(P.fx, P.fz) + L.rand(-0.16, 0.16);
+    e = spawn('hetman', P.x + Math.sin(a) * r, P.y + P.fy * 600 + 90, P.z + Math.cos(a) * r, 'attack', [], -3); if (s && s.cmd > 0) e.hp = e.max * s.cmd; e.hc = 3; e.fz = phase(e); e.wt = 2.6; e.vz = -Math.cos(a) * 260; e.vx = -Math.sin(a) * 260; cleared = false;
+    F.ring(e.x, e.y, e.z, 420, T.hetman.col, 1.1); F.ring(e.x, e.y, e.z, 210, '#f6ecff', 0.7); F.burst(e.x, e.y, e.z, 26, 260, 1.1, 9, ['#f6ecff', T.hetman.col, '#ffc24a']); H.shake = Math.min(1, H.shake + 0.4); H.msg(L.t('e_cmd'), C.red, 5); L.audio.play('blast', 0.5, 1.3); L.audio.play('alarm', 0.9, 0.55); tgt = e;
+  }
+  /* Wielki okret trzyma dystans. Gracz nie umie stanac w miejscu, wiec okret, ktory czeka, zawsze konczyl jako przeszkoda do krazenia wokol.
+     Ucieka po okregu wokol srodka pola walki, zeby poscig nie konczyl sie na granicy. Z otwartym pancerzem zwalnia: wtedy jest czas na strzal. */
+  function keep(e, dt, dx, dy, dz, dist, G) {
+    var d = T[e.k], q = L.len(e.x, 0, e.z) || 1, l = dist || 1, n = L.clamp((d.far - dist) / 220, 0, 1), f = L.clamp((dist - d.far - 160) / 300, 0, 1), tx = -e.z / q, tz = e.x / q, c = L.clamp((q - 850) / 350, -1, 1), a = -(tx * dx + tz * dz) / l;
+    e.ck = (e.ck || 0) - dt; if (!e.cw || n > 0.3 && a * e.cw < -0.35 && e.ck <= 0) { e.cw = a < 0 ? -1 : 1; e.ck = 4; } q = Math.sin(e.ph * 0.16 + e.cx) * 0.45;
+    G.x = tx * e.cw * 0.9 - dx / l * n * 0.8 + dx / l * f - e.x / 850 * c + P.rx * q; G.z = tz * e.cw * 0.9 - dz / l * n * 0.8 + dz / l * f - e.z / 850 * c + P.rz * q; G.y = Math.sin(e.ph * 0.11 + e.cz) * 0.4 - e.y / 500 + dy / l * 0.3;
+    G.sp = L.lerp(d.sp, d.run, Math.max(n, f * 0.6)) * (e.open ? 0.62 : 1);
+  }
+  /* Odskok. Statek, ktory minal gracza albo ktorego gracz dogonil, konczyl jako cos do krazenia w kolko. Teraz odpala dopalacz
+     i wychodzi graczowi przed dziob, po tej stronie, po ktorej juz jest. Ogluszony torpeda nie odskakuje: to nagroda za torpede. */
+  function slip(e, dt, dist, dx, dy, dz, G) {
+    var d = T[e.k], q, l; if (e.jk > 0) e.jk -= dt;
+    if (!(e.jt > 0)) {
+      if (!(dist < (e.sg && e.open ? 120 : d.near)) || e.jk > 0 || e.sg === 'stun') return false; /* nad miastem z otwartym pancerzem stoi: to czas na strzal */ q = -(dx * P.rx + dy * P.ry + dz * P.rz);
+      e.js = (Math.abs(q) > 12 ? q < 0 : Math.random() < 0.5) ? -1 : 1; e.jt = 0.9; e.jk = d.big ? 4 : 1.4; e.jy = L.rand(-60, 90);
+    }
+    e.jt -= dt; q = e.js * d.out * 0.4; l = d.out + P.sp * e.jt; G.x = P.x + P.fx * l + P.rx * q + P.ux * e.jy - e.x; G.y = P.y + P.fy * l + P.ry * q + P.uy * e.jy - e.y; G.z = P.z + P.fz * l + P.rz * q + P.uz * e.jy - e.z; G.sp = d.dash;
+    if (Math.random() < dt * 20) F.part(e.x - e.b.fx * d.sc, e.y - e.b.fy * d.sc, e.z - e.b.fz * d.sc, 0, 0, 0, 0.45, d.sc * 0.5, d.col, 1);
+    if (e.jt <= 0 && !d.far) { e.st = 'break'; e.t = L.rand(0.9, 2.1); e.ox = e.x + G.x + P.fx * 200; e.oy = e.y + G.y; e.oz = e.z + G.z + P.fz * 200; } /* mysliwiec odlatuje jeszcze kawalek i zawraca do ataku */
+    return true;
+  }
+  /* Hetman odskakuje: gdy gracz wejdzie mu na kadlub i dwa razy w walce, po stracie 1/3 i 2/3 wytrzymalosci (wtedy zostawia eskorte).
+     Laduje naped (e.hj), znika i wychodzi przed graczem, wiec nigdy nie trzeba go szukac. */
+  function phase(e) { return e.hp < e.max / 3 ? 2 : e.hp < e.max * 2 / 3 ? 1 : 0; }
+  var TURN = [0.45, 0.8, 1.2, 1.7, 2.4, 3.1];
+  function hop(e, dt, dist) {
+    var i, a, x, z, r = 740, s, n = phase(e); e.hc -= dt;
+    if (!(e.hj > 0)) { if (n > e.fz) { e.esc = true; e.fz = n; } else if (!(dist < 215 && e.hc <= 0)) return; e.hj = 0.8; L.audio.play('jump', 0.6, 0.8); }
+    e.open = false; e.wt = 2; e.sq = e.sn = 0; if (Math.random() < dt * 14) F.ring(e.x, e.y, e.z, 190, T.hetman.col, 0.35); e.hj -= dt; if (e.hj > 0) return;
+    F.ring(e.x, e.y, e.z, 420, T.hetman.col, 0.8); F.burst(e.x, e.y, e.z, 18, 260, 0.9, 8, ['#f6ecff', T.hetman.col, '#ffc24a']); s = Math.random() < 0.5 ? -1 : 1;
+    for (i = 0; i < TURN.length * 2; i++) { a = Math.atan2(P.fx, P.fz) + TURN[i >> 1] * (i & 1 ? -s : s); x = P.x + Math.sin(a) * r; z = P.z + Math.cos(a) * r; if (L.len(x, 0, z) < 1300) break; } /* najmniejszy zakret, przy ktorym zostaje w polu walki */
+    e.x = x; e.z = z; e.y = L.clamp(P.y + P.fy * 300 + L.rand(-60, 90), -420, 420); e.vx = e.vy = e.vz = 0; e.hc = 7; e.cw = 0; F.ring(x, e.y, z, 420, T.hetman.col, 1); F.ring(x, e.y, z, 210, '#f6ecff', 0.6); L.audio.play('blast', 0.35, 1.5); H.msg(L.t(e.esc ? 'cmdRun' : 'cmdHop'), T.hetman.col, 2.6); tgt = e;
+    if (e.esc) { e.esc = false; for (i = 0; i < 2; i++) { s = spawn(i && L.S.night > 4 ? 'widmo' : 'grot', x + (i ? 110 : -110), e.y - 40, z, 'attack', [], -2); s.grp = []; } }
+  }
+  function spiral(e, dt, dist) {
+    var s = X.swarm(node.sid), n, a, q, l, sp, k; if (s && s.at === X.VOID) s.cmd = e.hp / e.max;
+    if (!e.open || dist > 1250) { e.sq = e.sn = 0; return; } if (e.sq <= 0 && e.sq + dt > 0) L.audio.play('jump', 0.45, 0.7); e.sq = (e.sq || 0) + dt; n = Math.floor((e.sq - LAD) / 0.085);
+    for (; e.sn < n && e.sn < WIR; e.sn++) {
+      sp = 250 + Math.min(12, L.S.night) * 8; q = dist / sp; k = P.sp * 0.9 * q; basisFrom(SB, P.x + P.fx * k - e.x, P.y + P.fy * k - e.y, P.z + P.fz * k - e.z, 0); l = dist; a = e.sn * 0.66 + e.cx; k = 3 + e.sn * 4.6;
+      n = L.len(l, k, 0); q = Math.cos(a) * k; k *= Math.sin(a); EB.push({ x: e.x, y: e.y, z: e.z, vx: (SB.fx * l + SB.rx * q + SB.ux * k) / n * sp, vy: (SB.fy * l + SB.ry * q + SB.uy * k) / n * sp, vz: (SB.fz * l + SB.rz * q + SB.uz * k) / n * sp, l: 7, d: T.hetman.dmg, c: WC[e.sn % 3] });
+      if (EB.length > 70) EB.shift(); if (e.sn % 3 === 0) L.audio.play('spit', 0.3, 0.75 + e.sn * 0.015); n = Math.floor((e.sq - LAD) / 0.085);
+    }
+  }
   function pick(e) {
     var i, j, s, b = -1, bs = -1; for (i = 0; i < node.lights.length; i++) { if (node.lights[i] <= 0) continue; s = Math.random() + (i === e.city ? 0.35 : 0) - L.len(e.x - O.CITY[i][0], 0, e.z - O.CITY[i][1]) / 4000 + 1; for (j = 0; j < E.length; j++) if (E[j] !== e && E[j].sg && E[j].sg !== 'wait' && E[j].city === i) s -= 0.7; if (s > bs) { bs = s; b = i; } } return b;
   }
   function shut(e, ct) { e.sg = 'go'; e.open = false; e.ct = ct; e.city = pick(e); }
   function siege(e, dt, G) {
-    var c; e.ct -= dt; G.sp = 34;
+    var c, q = launch(e, dt); e.ct -= dt; G.sp = 34;
     if (e.sg === 'wait') {
       e.pt -= dt; G.x = e.cx + Math.sin(e.ph * 0.05) * 70; G.y = e.cy + Math.sin(e.ph * 0.037) * 24; G.z = e.cz;
-      if (e.pt > 0 && cover(e.sid)) return; shut(e, 0); if (!told['s' + e.sid]) { told['s' + e.sid] = 1; if (e.city >= 0) { H.msg(L.t('stage2'), C.red, 3.6); L.audio.play('alarm', 0.8, 0.7); } }
+      if (q || e.pt > 0 && cover(e.sid)) return; shut(e, 0); if (!told['s' + e.sid]) { told['s' + e.sid] = 1; if (e.city >= 0) { H.msg(L.t('stage2'), C.red, 3.6); L.audio.play('alarm', 0.8, 0.7); } }
     }
     if (e.city < 0 || node.lights[e.city] <= 0) { if (e.sg !== 'stun') shut(e, e.sg === 'go' ? 0 : 2.5); if (pick(e) < 0) { e.sg = null; e.st = 'attack'; e.t = 9; e.wt = 2; return; } }
     c = O.CITY[e.city < 0 ? 0 : e.city]; G.x = c[0] + Math.sin(e.cx) * 50; G.z = c[1] + Math.cos(e.cz) * 50; G.y = O.gy(c[0], c[1]) + O.HOV + Math.sin(e.ph * 0.06) * 14;
-    if (e.sg === 'go') { G.sp = 190; if (e.ct <= 0 && L.len(G.x - e.x, 0, G.z - e.z) < 55 && Math.abs(G.y - e.y) < 60) { e.sg = 'charge'; e.ct = 1.9; e.bx = c[0]; e.bz = c[1]; L.audio.play('jump', 0.4, 1.5); if (!tgt || !tgt.open || tgt.sg === 'wait') tgt = e; } }
+    if (e.sg === 'go') { G.sp = 190; q = e.jk > 0 ? 330 : 55; /* po odskoku nie wraca nad sam srodek, tylko otwiera sie przed dziobem gracza i pali miasto z ukosa */
+      if (e.ct <= 0 && !(e.jt > 0) && L.len(G.x - e.x, 0, G.z - e.z) < q && Math.abs(G.y - e.y) < q + 5) { e.sg = 'charge'; e.ct = 1.9; e.bx = c[0]; e.bz = c[1]; L.audio.play('jump', 0.4, 1.5); if (!tgt || !tgt.open || tgt.sg === 'wait') tgt = e; } }
     else if (e.sg === 'charge') { if (e.ct < 0.5) e.open = true; if (e.ct <= 0) { e.sg = 'beam'; e.ct = 6.5; e.hum = 0; } }
     else if (e.sg === 'beam') {
       burn[e.city] = (burn[e.city] || 0) + 1; e.bx = c[0] + Math.sin(e.ct * 0.9 + e.cx) * 70; e.bz = c[1] + Math.cos(e.ct * 0.7 + e.cz) * 60; O.sparks(e.bx, e.bz, dt); e.hum -= dt; if (e.hum <= 0) { e.hum = 0.42; L.audio.play('beam', L.clamp(0.9 - e.dist / 2600, 0.2, 0.68)); }
@@ -2925,19 +3441,22 @@ window.L = { VERSION: '27.1.1-719b9d', scenes: {} };
     } else if (e.sg === 'stun' && e.ct <= 0) shut(e, 3.5);
     if (e.open && e.cd <= 0 && e.dist < 760) { e.cd = L.rand(1, 1.5) / (0.7 + X.dm() * 0.3); spit(e); L.audio.play('spit', 0.35); }
   }
-  var GO = { x: 0, y: 0, z: 0, sp: 0 };
+  var GO = { x: 0, y: 0, z: 0, sp: 0 }, GP = { x: 0, y: 0, z: 0, sp: 0 };
   function think(e, dt) {
-    var d = T[e.k], dx = P.x - e.x, dy = P.y - e.y, dz = P.z - e.z, dist = L.len(dx, dy, dz), wx, wy, wz, sp = d.sp, i, f = null, bd = 620 * (1 + 0.35 * X.up('lure')), q;
+    var d = T[e.k], dx = P.x - e.x, dy = P.y - e.y, dz = P.z - e.z, dist = L.len(dx, dy, dz), wx, wy, wz, sp = d.sp, i, f = null, bd = 620 * (1 + 0.35 * X.up('lure')), q, jp;
     e.ph += dt * d.fl; e.t -= dt; e.cd -= dt; e.fl = Math.max(0, e.fl - dt * 6); e.ping = Math.max(0, (e.ping || 0) - dt); e.dist = dist;
     for (i = 0; i < FL.length; i++) { q = L.len(FL[i].x - e.x, FL[i].y - e.y, FL[i].z - e.z); if (q < bd) { bd = q; f = FL[i]; } }
+    if (node.t === 'void') { if (e.k === 'bastion') launch(e, dt); else if (e.k === 'hetman') { hop(e, dt, dist); dx = P.x - e.x; dy = P.y - e.y; dz = P.z - e.z; e.dist = dist = L.len(dx, dy, dz); spiral(e, dt, dist); } }
     if (e.sg) { siege(e, dt, GO); if (!e.sg) return; e.w = L.damp(e.w, e.open ? 1 : 0, 5, dt); }
     else if (d.wings) {
       e.wt = (e.wt || d.wings[0]) - dt;
-      if (e.wt <= 0) { e.open = !e.open; e.wt = d.wings[e.open ? 1 : 0]; if (e.k === 'zenit' && !e.open && E.length < 5) { for (i = 0; i < 2; i++) { var mm = spawn(i && L.S.night > 5 ? 'widmo' : 'grot', e.x + L.rand(-60, 60), e.y - 30, e.z, 'attack', [], -2); mm.grp = []; } } }
+      if (e.wt <= 0) { e.open = !e.open; e.wt = d.wings[e.open ? 1 : 0]; if (e.k === 'siewca') e.cd = e.open ? 0.45 : 9; /* mina wypada chwile po otwarciu klap */ if (e.k === 'zenit' && !e.open && E.length < 5) { for (i = 0; i < 2; i++) { var mm = spawn(i && L.S.night > 5 ? 'widmo' : 'grot', e.x + L.rand(-60, 60), e.y - 30, e.z, 'attack', [], -2); mm.grp = []; } } }
       e.w = L.damp(e.w, e.open ? 1 : 0, 5, dt);
     }
-    if (e.sg) { wx = GO.x - e.x; wy = GO.y - e.y; wz = GO.z - e.z; sp = Math.min(GO.sp, L.len(wx, wy, wz) * 0.9); }
-    else if (f && e.k !== 'zenit') { wx = f.x - e.x; wy = f.y - e.y; wz = f.z - e.z; sp *= 1.25; }
+    jp = d.dash && (e.sg || !f) && slip(e, dt, dist, dx, dy, dz, GP);
+    if (jp) { wx = GP.x; wy = GP.y; wz = GP.z; sp = GP.sp; }
+    else if (e.sg) { wx = GO.x - e.x; wy = GO.y - e.y; wz = GO.z - e.z; sp = Math.min(GO.sp, L.len(wx, wy, wz) * 0.9); }
+    else if (f && !d.boss) { wx = f.x - e.x; wy = f.y - e.y; wz = f.z - e.z; sp *= 1.25; }
     else if (e.st === 'feed') {
       var a = e.ph * 0.05 + e.cx; wx = e.cx + Math.cos(a) * 120 - e.x; wy = e.cy + Math.sin(a * 1.3) * 50 - e.y; wz = e.cz + Math.sin(a) * 120 - e.z; sp *= 0.5;
       if (e.t <= 0 || dist < 420) { e.st = 'attack'; e.t = 9; }
@@ -2946,11 +3465,7 @@ window.L = { VERSION: '27.1.1-719b9d', scenes: {} };
     } else {
       var we = Math.min(80, dist * 0.18), s1 = Math.sin(e.ph * 0.11 + e.cx), s2 = Math.cos(e.ph * 0.083 + e.cz);
       wx = dx + P.rx * s1 * we + P.ux * s2 * we * 0.6; wy = dy + P.ry * s1 * we + P.uy * s2 * we * 0.6; wz = dz + P.rz * s1 * we + P.uz * s2 * we * 0.6;
-      if (e.k === 'siewca' && dist < 420 || e.k === 'zenit' && dist < 620) { q = wx; wx = -dx * 0.35 + dz; wz = -dz * 0.35 - q; }
-      else if (dist < 115 + d.sc) { /* mijanie gracza i odlot */
-        e.st = 'break'; e.t = L.rand(2, 3.6); q = Math.random() < 0.5 ? -1 : 1;
-        e.ox = P.x + P.fx * L.rand(260, 620) + P.rx * q * L.rand(180, 420); e.oy = P.y + P.fy * 400 + L.rand(-160, 180); e.oz = P.z + P.fz * L.rand(260, 620) + P.rz * q * L.rand(180, 420);
-      }
+      if (d.far) { keep(e, dt, dx, dy, dz, dist, GO); wx = GO.x; wy = GO.y; wz = GO.z; sp = GO.sp; }
       if (e.cd <= 0 && dist < 760 && (d.wings ? e.open : true)) {
         var fd = (e.b.fx * dx + e.b.fy * dy + e.b.fz * dz) / (dist || 1), vis = (P.fx * -dx + P.fy * -dy + P.fz * -dz) / (dist || 1) > 0.3;
         e.cd = L.rand(d.cd[0], d.cd[1]) / (0.7 + X.dm() * 0.3);
@@ -2959,17 +3474,18 @@ window.L = { VERSION: '27.1.1-719b9d', scenes: {} };
         else if (fd > 0.72 && (vis || Math.random() < 0.35)) { spit(e); L.audio.play('spit', 0.35); }
       }
     }
-    var l = L.len(wx, wy, wz) || 1, k = 1 - Math.exp(-d.agil * dt);
+    if (e.ds > 0) { e.ds -= dt; if (dist > 480) sp *= 2.3; } /* start z katapulty: nowa fala jest przy graczu po kilku sekundach */
+    var l = L.len(wx, wy, wz) || 1, k = 1 - Math.exp(-(jp ? 5 : d.agil) * dt);
     e.vx += (wx / l * sp - e.vx) * k; e.vy += (wy / l * sp - e.vy) * k; e.vz += (wz / l * sp - e.vz) * k;
     for (i = 0; i < E.length; i++) { q = E[i]; if (q === e) continue; var sx = e.x - q.x, sy = e.y - q.y, sz = e.z - q.z, sl = L.len(sx, sy, sz), mn = d.sc * 2.4 + 12; if (sl < mn && sl > 0.01) { k = (mn - sl) / sl * dt * 1.6; e.x += sx * k; e.y += sy * k; e.z += sz * k; } }
     e.x += e.vx * dt; e.y += e.vy * dt; e.z += e.vz * dt; if (low) { q = O.alt(e.x, e.y, e.z) - 120; if (q < 0) { e.y -= q; if (e.vy < 0) e.vy = 0; } }
     if (!d.wings) e.w = L.damp(e.w, e.st === 'attack' && dist < 520 ? 0 : 1, 3, dt); /* ostrza i pletwy skladaja sie do ataku */
     q = e.b.rx === undefined ? 0 : L.clamp((wx * e.b.rx + wy * e.b.ry + wz * e.b.rz) / l * 1.5, -1, 1); e.rl = L.damp(e.rl, q, 3.5, dt); /* przechyl w zakrecie */
-    if (d.wings && e.st !== 'break') basisFrom(e.b, dx + dz * 0.4, dy, dz - dx * 0.4, Math.sin(e.ph * 0.05) * 0.2); else if (e.k === 'siewca') basisFrom(e.b, e.vx, e.vy, e.vz, e.ph * 0.06); else basisFrom(e.b, e.vx, e.vy, e.vz, e.rl);
+    if (d.big && e.st !== 'break') basisFrom(e.b, dx + dz * 0.4, dy, dz - dx * 0.4, Math.sin(e.ph * 0.05) * 0.2); else if (e.k === 'siewca') basisFrom(e.b, e.vx, e.vy, e.vz, e.ph * 0.06); else basisFrom(e.b, e.vx, e.vy, e.vz, e.rl);
     e.a = e.k === 'widmo' ? L.clamp((720 - dist) / 330, 0.14, 1) : 1;
     if (dist < d.sc + 9) { /* zderzenie: jedno uderzenie i odrzut, nie obrazenia co klatke */
-      hurt(e.k === 'zenit' ? 22 : 14); P.inv = Math.max(P.inv, 0.9); q = d.big ? 60 : 12; P.x += dx / (dist || 1) * q; P.y += dy / (dist || 1) * q; P.z += dz / (dist || 1) * q;
-      if (e.k !== 'zenit') damage(e, 20, !e.sg);
+      hurt(d.boss ? 22 : 14); P.inv = Math.max(P.inv, 0.9); q = d.big ? 60 : 12; P.x += dx / (dist || 1) * q; P.y += dy / (dist || 1) * q; P.z += dz / (dist || 1) * q;
+      if (!d.boss) damage(e, 20, !e.sg);
     }
   }
   Z.update = function (dt) {
@@ -3008,15 +3524,15 @@ window.L = { VERSION: '27.1.1-719b9d', scenes: {} };
         e = all[j]; if (e.hp <= 0) continue; var rx = e.x - b.x, ry = e.y - b.y, rz = e.z - b.z, k = L.clamp(rx * b.dx + ry * b.dy + rz * b.dz, 0, st0); q = L.len(rx - b.dx * k, ry - b.dy * k, rz - b.dz * k);
         if (q < (e.k === 'mina' ? 13 : T[e.k].sc * 0.95 + 5) && k < hq) { hq = k; hit = e; }
       }
-      if (hit) { F.burst(b.x + b.dx * hq, b.y + b.dy * hq, b.z + b.dz * hq, 5, 70, 0.35, 3, ['#e6fbff', '#4fd2ff']); if (hit.k === 'mina') { hit.hp = 0; hit.l = 0; F.boom(hit.x, hit.y, hit.z, 9, '#ffd24a'); L.audio.play('boom', 0.5); S.score += 20; } else damage(hit, dmg); B.splice(i, 1); continue; }
+      if (hit) { F.burst(b.x + b.dx * hq, b.y + b.dy * hq, b.z + b.dz * hq, 5, 70, 0.35, 3, ['#e6fbff', '#4fd2ff']); F.hitFlash(b.x + b.dx * hq, b.y + b.dy * hq, b.z + b.dz * hq); if (hit.k === 'mina') { hit.hp = 0; hit.l = 0; F.boom(hit.x, hit.y, hit.z, 9, '#ffd24a'); L.audio.play('boom', 0.5); S.score += 20; } else damage(hit, dmg); B.splice(i, 1); continue; }
       b.x += b.dx * st0; b.y += b.dy * st0; b.z += b.dz * st0; if (low && b.l > 0 && O.alt(b.x, b.y, b.z) < 0) { b.l = 0; F.burst(b.x, O.gy(b.x, b.z) + 4, b.z, 3, 50, 0.4, 5, ['#a8ecff']); } if (b.l <= 0) B.splice(i, 1);
     }
     for (i = EB.length - 1; i >= 0; i--) { e = EB[i]; e.l -= dt; e.x += e.vx * dt; e.y += e.vy * dt; e.z += e.vz * dt; if (L.len(e.x - P.x, e.y - P.y, e.z - P.z) < 13) { hurt(e.d); e.l = 0; } if (e.l <= 0 || low && O.alt(e.x, e.y, e.z) < 0) EB.splice(i, 1); }
-    F.update(dt);
+    falling(dt); F.update(dt);
     for (i = 0; i < DUST.length; i++) { q = DUST[i]; for (j = 0; j < 3; j++) { e = q[j] - (j === 0 ? P.x : j === 1 ? P.y : P.z); if (e > 260) q[j] -= 520; else if (e < -260) q[j] += 520; if (Math.abs(e) > 800) q[j] = (j === 0 ? P.x : j === 1 ? P.y : P.z) + L.rand(-250, 250); } }
 
-    sync(false);
-    if (!E.length && !cleared) {
+    sync(false); command(dt);
+    if (!E.length && !cleared && cmd < 0) {
       cleared = true; L.audio.mood = 'map'; L.audio.play('ok'); H.msg(L.t('clear'), C.acc, 2.6); EB = [];
       if (node.t === 'base' && node.stage === 0) { node.stage = 1; H.msg(L.t('e_guard'), C.acc, 4); }
       if (tut.on) { L.opt.seen.fight = true; L.saveOpt(); } X.save();
@@ -3026,9 +3542,10 @@ window.L = { VERSION: '27.1.1-719b9d', scenes: {} };
     /* samouczek */
     q = 0; k = false; for (i = 0; i < E.length; i++) if (E[i].sg) { q = Math.max(q, E[i].sg === 'wait' ? 1 : 2); k = k || E[i].open; } stg = q;
     if (stg === 2 && !L.opt.seen.siege) H.hint(k ? null : 'h_siege');
+    else if (tgt && tgt.k === 'hetman' && !L.opt.seen.cmd) H.hint(tgt.hj > 0 ? null : tgt.open ? 'h_cmd2' : 'h_cmd1');
     else if (tut.on && !cleared) H.hint(tut.steer < 1.1 ? 'h_steer' : tut.shots < 8 ? 'h_fire' : tut.fl < 1 && t < 40 ? 'h_flare' : null);
     else if (!L.opt.seen.map && cleared) { H.hint('toMap'); H.mapPulse = true; } else { H.hint(null); H.mapPulse = cleared; }
-    if (charge) { charge.t -= dt * (S.sys[2] < 50 ? 0.6 : 1); if (charge.t <= 0) { q = charge.to; charge = null; L.go('jump', { to: q }); } }
+    if (charge) { charge.t -= dt * (S.sys[2] < 50 ? 0.6 : 1); if (charge.t <= 0) { q = charge; charge = null; L.go('jump', { to: q.to, sid: q.sid }); } }
     X.step(dt, { at: node.id, fight: E.length > 0, burn: burn });
     if (low) for (i = 0; i < lit.length; i++) { if (lit[i] > 0 && node.lights[i] <= 0) { q = O.CITY[i]; e = O.gy(q[0], q[1]); F.boom(q[0], e + 30, q[1], 60, '#ff7a3c'); F.ring(q[0], e + 20, q[1], 620, '#ffb08a', 1.4); L.audio.play('big', 1, 0.7); H.shake = Math.min(1, H.shake + 0.35); } lit[i] = node.lights[i]; }
     H.pump();
@@ -3038,7 +3555,7 @@ window.L = { VERSION: '27.1.1-719b9d', scenes: {} };
     var i, b = null, bs = 1e9, s, p; if (cyc && tgt && E.length > 1) { tgt = E[(E.indexOf(tgt) + 1) % E.length]; L.audio.play('ui'); return; }
     for (i = 0; i < E.length; i++) { p = L.toCam(E[i].x, E[i].y, E[i].z); s = L.len(p.x, p.y, p.z) * (p.z > 0 ? 1 + Math.sqrt(p.x * p.x + p.y * p.y) / (p.z + 1) : 3.5) * (E[i].sg === 'wait' ? 6 : 1); if (s < bs) { bs = s; b = E[i]; } } tgt = b;
   }
-  Z.jumpTo = function (id) { charge = { to: id, t: E.length ? 3 : 0.5, m: E.length ? 3 : 0.5 }; };
+  Z.jumpTo = function (id, sid) { charge = { to: id, sid: sid, t: E.length ? 3 : 0.5, m: E.length ? 3 : 0.5 }; };
   L.drawStation = function (p, tm, guide) {
     var b = {}, k, q, x, a = tm * 0.12; if (L.toCam(p.x, p.y, p.z).z < 5) return;
     basisFrom(b, Math.sin(a), 0, Math.cos(a), 0); /* wirujaca stacja, pochylona ku graczowi, zeby bylo widac pierscien */
@@ -3054,19 +3571,24 @@ window.L = { VERSION: '27.1.1-719b9d', scenes: {} };
     if (st) { p = L.toCam(st.x, st.y, st.z); if (p.z > 20) v = Math.max(v, 0.6 * L.sky.cover(p.sx, p.sy, 60 / p.z * V.f)); } if (node.t === 'base') { p = L.toCam(260, -820, 5200); if (p.z > 300) v = Math.max(v, L.sky.cover(p.sx, p.sy, V.f * 2250 / Math.sqrt(p.x * p.x + p.y * p.y + p.z * p.z - 2250 * 2250))); }
     return v;
   }
+  /* w pustej przestrzeni widac z daleka planete, do ktorej leciala eskadra */
+  function far(n, tm) {
+    var p, o; if (!n.k) return; p = L.toCam(P.x - 2300, P.y + 900, P.z + 5200); if (p.z < 300) return; var x = p.sx, y = p.sy, r = V.f * 520 / p.z; o = L.dirCam(0, 1, 0); L.drawPlanet(n.k, x, y, r, Math.atan2(o.x, o.y), null, false, tm, false);
+  }
   L.backdrop = function (n, tm, big) {
     L.drawSky(0, L.sky.of(n), 1, n && n.t === 'world'); L.drawSun(SUN.x, SUN.y, SUN.z, 0.034, tm, n && SC[n.k]); if (!n || n.t === 'dock') return; if (n.t === 'world') { O.draw(n, tm, burn); return; }
+    if (n.t === 'void') { far(n, tm); return; }
     var p = L.toCam(260, -820, 5200); if (p.z > 300 && n.t === 'base' && n.stage > 1) { L.blast.wreck(p.sx, p.sy, V.f * 2250 / p.z, tm); return; }
     if (p.z > 300) { var d = L.len(p.x, p.y, p.z), r = V.f * 2250 / Math.sqrt(d * d - 2250 * 2250) * Math.min(1.25, d / p.z); var o = L.dirCam(0, 1, 0), ro = Math.atan2(o.x, o.y); L.toCam(260, -820, 5200); L.drawPlanet(n.k, L.pt.sx, L.pt.sy, r, ro, n.lights, n.dim, tm, true); }
   };
   var SORT = function (a, b) { return b.zz - a.zz; };
   Z.draw = function () {
-    var c = L.ctx, i, e, p, q, u = V.u, S = L.S; setCam(); L.backdrop(node, t); if (st) L.drawStation(st, t, true);
+    var c = L.ctx, i, e, p, q, w, u = V.u, S = L.S; setCam(); L.backdrop(node, t); if (st) L.drawStation(st, t, true);
     /* pyl daje wrazenie predkosci */
     c.strokeStyle = '#8fb4d8'; c.lineWidth = Math.max(0.8, u * 0.8); c.globalAlpha = 0.5; c.beginPath(); q = P.sp * 0.045;
     for (i = 0; i < DUST.length; i++) { e = DUST[i]; p = L.toCam(e[0], e[1], e[2]); if (p.z < 12) continue; var ax = p.sx, ay = p.sy; p = L.toCam(e[0] + P.fx * q, e[1] + P.fy * q, e[2] + P.fz * q); c.moveTo(ax, ay); c.lineTo(p.sx + 0.7, p.sy); } c.stroke(); c.globalAlpha = 1;
     if (low) for (i = 0; i < E.length; i++) { e = E[i]; if (e.sg) { O.shadow(e.x, e.y, e.z, T[e.k].sc * 2.2); if (e.sg === 'charge') O.beam(e.x, e.y - T[e.k].sc * 0.5, e.z, e.bx, e.bz, Math.min(0.99, 1 - e.ct / 1.9), t); else if (e.sg === 'beam') O.beam(e.x, e.y - T[e.k].sc * 0.5, e.z, e.bx, e.bz, 1, t); } }
-    var all = E.concat(Z.mines), lt = L.lightCam(LIGHT), lx = lt.x, ly = lt.y, lz = lt.z, lc = { x: lx, y: ly, z: lz };
+    var all = E.concat(Z.mines, W), lt = L.lightCam(LIGHT), lx = lt.x, ly = lt.y, lz = lt.z, lc = { x: lx, y: ly, z: lz };
     for (i = 0; i < all.length; i++) all[i].zz = L.toCam(all[i].x, all[i].y, all[i].z).z; all.sort(SORT);
     for (i = 0; i < all.length; i++) {
       e = all[i]; if (e.zz < 5) continue;
@@ -3074,20 +3596,19 @@ window.L = { VERSION: '27.1.1-719b9d', scenes: {} };
       var d = T[e.k], fl = e.w;
       if (d.sc / e.zz * V.f < 2.4) { p = L.toCam(e.x, e.y, e.z); L.add(); L.glow(p.sx, p.sy, 4 * u, d.col, e.a * 0.9, false); L.norm(); }
       else { p = L.toCam(e.x, e.y, e.z); q = d.sc / e.zz * V.f; if (q < 90 * u) { c.globalAlpha = 1; L.glow(p.sx, p.sy, q * 2.3, '#05060f', e.a * 0.55, true); L.add(); L.glow(p.sx, p.sy, q * 1.9, d.col, e.a * 0.5, true); L.norm(); } L.drawModel(L.models[e.k], e.x, e.y, e.z, e.b, d.sc, fl, e.fl, e.a, lc); q = P.sp * 0.045; }
+      if (e.sq > 0) { p = L.toCam(e.x + e.b.fx * d.sc * 1.3, e.y + e.b.fy * d.sc * 1.3, e.z + e.b.fz * d.sc * 1.3); if (p.z > 5) { q = Math.min(1, e.sq / LAD) * (e.sn >= WIR ? 0.4 : 1); w = d.sc / p.z * V.f; L.add(); L.glow(p.sx, p.sy, w * (0.5 + 1.1 * q), d.col, 0.75 * q, true); L.glow(p.sx, p.sy, w * (0.16 + 0.34 * q) * (1 + 0.12 * Math.sin(t * 40)), '#f6ecff', q, false); L.norm(); } }
       if (e.ping > 0) { p = L.toCam(e.x, e.y, e.z); c.globalAlpha = e.ping; c.strokeStyle = d.col; c.lineWidth = 2 * u; c.beginPath(); c.arc(p.sx, p.sy, d.sc * 1.5 / p.z * V.f, 0, L.TAU); c.stroke(); c.globalAlpha = 1; }
     }
-    L.add(); c.lineCap = 'round';
-    for (i = 0; i < B.length; i++) { e = B[i]; p = L.toCam(e.x, e.y, e.z); if (p.z < 8) continue; ax = p.sx; ay = p.sy; var w = Math.max(1.6, 420 / p.z * u); p = L.toCam(e.x - e.dx * 46, e.y - e.dy * 46, e.z - e.dz * 46); if (p.z < 6) continue; c.strokeStyle = '#1f9dff'; c.globalAlpha = 0.6; c.lineWidth = w * 1.9; c.beginPath(); c.moveTo(p.sx, p.sy); c.lineTo(ax, ay); c.stroke(); c.strokeStyle = '#eafaff'; c.globalAlpha = 1; c.lineWidth = w * 0.8; c.stroke(); }
-    c.lineCap = 'butt';
-    for (i = 0; i < EB.length; i++) { e = EB[i]; p = L.toCam(e.x, e.y, e.z); if (p.z < 5) continue; L.glow(p.sx, p.sy, Math.max(3 * u, 9 / p.z * V.f), e.c, 0.75 + 0.25 * Math.sin(t * 30 + i), false); }
+    F.bolts(B);
+    for (i = 0; i < EB.length; i++) { e = EB[i]; p = L.toCam(e.x, e.y, e.z); if (p.z < 5) continue; F.shot(p.sx, p.sy, Math.max(3 * u, 9 / p.z * V.f), e.c, 0.75 + 0.25 * Math.sin(t * 30 + i)); }
     for (i = 0; i < FL.length; i++) { e = FL[i]; p = L.toCam(e.x, e.y, e.z); if (p.z < 5) continue; q = Math.max(6 * u, 26 / p.z * V.f) * (1 + 0.25 * Math.sin(t * 24)); L.glow(p.sx, p.sy, q * 3, C.acc, 0.7, true); L.glow(p.sx, p.sy, q, '#a8ecff', 1, false); }
     L.norm(); F.draw();
     if (arr > 0) { c.globalAlpha = arr * arr; c.fillStyle = '#d8f2ff'; c.fillRect(0, 0, V.W, V.H); c.globalAlpha = 1; }
     if (dying) { c.globalAlpha = L.clamp(dying / 2, 0, 1); c.fillStyle = '#1a0508'; c.fillRect(0, 0, V.W, V.H); c.globalAlpha = 1; L.text(L.t('died'), V.W / 2, V.H * 0.42, 22, C.red, 'center', 700); return; }
     /* HUD */
-    var fix = low && !E.length && X.fixing(node); if (low && (E.length || fix)) O.marks(node, burn, t, E.length > 0); if (L.q.sky) L.sky.flare(shade()); H.vignette(); H.cockpit(P.sx); target(); if (low) O.panel(node, burn, t, L.t(fix ? 'fixing' : !E.length || !stg ? 'lights' : stg === 1 ? 'st1' : 'st2'), fix); H.reticle(V.cx, V.cy, heat, !!tgt && tgt.lock, hot);
+    var fix = low && !E.length && X.fixing(node); if (low && (E.length || fix)) O.marks(node, burn, t, E.length > 0); if (L.q.sky) L.sky.flare(shade()); H.vignette(); H.cockpit(P.sx, tgt && T[tgt.k].wings ? tgt.open ? 1 : 2 : 0, tgt); target(); if (low) O.panel(node, burn, t, stg === 1 && !fix && E.length ? escort() : fix || !E.length || !stg ? L.t(fix ? 'fixing' : 'lights') : bases(), fix); H.reticle(V.cx, V.cy, heat, !!tgt && tgt.lock, hot);
     H.radar(blips().concat(E, Z.mines)); H.bars(); H.flares(V.sl + 14 * u, V.st + 71 * u, S.flares, X.max('flares')); H.zones('flare');
-    H.drawMsgs(V.st + (V.portrait ? 74 : 54) * u); H.drawHint(H.hintK === 'h_siege' ? V.st + (V.portrait ? 150 : 108) * u : V.H * (V.portrait ? 0.6 : 0.7));
+    H.drawMsgs(V.st + (V.portrait ? 74 : 54) * u); H.drawHint(H.hintK === 'h_siege' || H.hintK === 'h_cmd1' || H.hintK === 'h_cmd2' ? V.st + (V.portrait ? 150 : 108) * u : V.H * (V.portrait ? 0.6 : 0.7));
     if (charge) { q = 150 * u; c.fillStyle = 'rgba(8,10,22,0.8)'; c.fillRect(V.cx - q / 2, V.cy + 44 * u, q, 7 * u); c.fillStyle = C.acc; c.fillRect(V.cx - q / 2, V.cy + 44 * u, q * (1 - charge.t / charge.m), 7 * u); L.text(L.t('charge'), V.cx, V.cy + 60 * u, 11, C.acc, 'center', 700); }
     var bw = 128 * u, by = V.cy + 42 * u;
     if (cleared && !charge) {
@@ -3097,6 +3618,7 @@ window.L = { VERSION: '27.1.1-719b9d', scenes: {} };
     if (H.topBtns(L.t('map'))) { if (!L.opt.seen.map) { L.opt.seen.map = true; L.saveOpt(); } L.go('map', { from: 'space' }); }
   };
   Z.resume = function () {
+    if (node.t === 'void') { var sw = X.swarm(node.sid); if (sw && sw.at !== X.VOID) { E = []; cmd = -1; cleared = true; H.msg(L.t('e_gone'), C.foe, 4); } } /* za dlugo na mapie: eskadra poleciala dalej */
     /* gdy gracz patrzyl na mape, roj mogl odleciec */
     var i, j, l = X.swarmsAt(node.id), ok; for (i = E.length - 1; i >= 0; i--) { if (E[i].sid < 0) continue; ok = false; for (j = 0; j < l.length; j++) if (l[j].id === E[i].sid) ok = true; if (!ok) { delete seen[E[i].sid]; E.splice(i, 1); } }
     lit = low ? node.lights.slice() : []; I.flight = true; L.audio.mood = E.length ? 'combat' : 'map'; };
@@ -3116,7 +3638,7 @@ window.L = { VERSION: '27.1.1-719b9d', scenes: {} };
       a = Math.atan2(-p.y, p.x); r = Math.min(V.W, V.H) * 0.27; x = V.cx + Math.cos(a) * r; y = V.cy + Math.sin(a) * r; c.save(); c.translate(x, y); c.rotate(a); c.fillStyle = d.col; c.beginPath(); c.moveTo(12 * u, 0); c.lineTo(-4 * u, -8 * u); c.lineTo(0, 0); c.lineTo(-4 * u, 8 * u); c.closePath(); c.fill(); c.restore();
     }
     c.globalAlpha = 1; x = V.W / 2 - (V.portrait ? 0 : 10 * u); L.text(L.t('m_' + tgt.k), x, V.st + (V.portrait ? 50 : 17) * u, 13, d.col, 'center', 700);
-    if (d.wings) { if (!tgt.open) L.text(L.t('closed'), x, V.st + (V.portrait ? 63 : 32) * u, 10, C.en, 'center', 700); else if (tgt.sg) L.text(L.t('opened'), x, V.st + (V.portrait ? 63 : 32) * u, 10, Math.sin(t * 14) > 0 ? C.acc : C.ink, 'center', 700); else if (tgt.k === 'zenit') { a = 130 * u; c.fillStyle = 'rgba(255,255,255,0.18)'; c.fillRect(x - a / 2, V.st + 30 * u, a, 4 * u); c.fillStyle = d.col; c.fillRect(x - a / 2, V.st + 30 * u, a * tgt.hp / tgt.max, 4 * u); } }
+    if (d.wings) { if (!tgt.open) L.text(L.t('closed'), x, V.st + (V.portrait ? 63 : 32) * u, 10, C.en, 'center', 700); else if (tgt.sg) L.text(L.t('opened'), x, V.st + (V.portrait ? 63 : 32) * u, 10, Math.sin(t * 14) > 0 ? C.acc : C.ink, 'center', 700); else if (d.boss) { a = 130 * u; c.fillStyle = 'rgba(255,255,255,0.18)'; c.fillRect(x - a / 2, V.st + 30 * u, a, 4 * u); c.fillStyle = d.col; c.fillRect(x - a / 2, V.st + 30 * u, a * tgt.hp / tgt.max, 4 * u); } }
   }
 })(window.L);
 
@@ -3133,8 +3655,9 @@ window.L = { VERSION: '27.1.1-719b9d', scenes: {} };
   var bp = L.bp, RT = 260, XS = 285, PER = 3200, NEON = ['#2fd6ff', '#4f8dff', '#a45cff', '#ff4fc0', '#ff6a4a', '#ffb03a'], ST = [];
   /* zwiniecie w miejscu z: 0 plasko, 1 zamknieta rura o promieniu RT */
   function curl(z) {
-    var u = (z - 700) / PER, k; if (u <= 0 || !R.cg) return 0; u -= Math.floor(u);
-    k = u < 0.22 ? L.smooth(0, 0.22, u) : u < 0.5 ? 1 : u < 0.62 ? 1 - 0.68 * L.smooth(0.5, 0.62, u) : u < 0.72 ? 0.32 : u < 0.82 ? 0.32 + 0.68 * L.smooth(0.72, 0.82, u) : u < 0.91 ? 1 : 1 - L.smooth(0.91, 1, u); return k * R.cg;
+    var u = (z - 700) / PER, k = 0, q; if (u > 0) { u -= Math.floor(u);
+    k = u < 0.22 ? L.smooth(0, 0.22, u) : u < 0.5 ? 1 : u < 0.62 ? 1 - 0.68 * L.smooth(0.5, 0.62, u) : u < 0.72 ? 0.32 : u < 0.82 ? 0.32 + 0.68 * L.smooth(0.72, 0.82, u) : u < 0.91 ? 1 : 1 - L.smooth(0.91, 1, u); }
+    if (R.out) { q = L.smooth(0, 0.7, R.out) * L.smooth(R.zo + 420, R.zo + 1000, z); if (q > k) k = q; } return k; /* w ucieczce rura juz sie nie otwiera: ciagnie sie zamknieta az do wylotu */
   }
   Z.curl = curl;
   /* kat na obwodzie. Pas, po ktorym lata gracz, zachowuje skale; brzegi sa rozciagniete tak, zeby rura sie domknela */
@@ -3149,8 +3672,8 @@ window.L = { VERSION: '27.1.1-719b9d', scenes: {} };
   }
   Z.bend = bend;
   function inBend(f, a) { L.bend = bend; try { f(a); } finally { L.bend = null; } } /* poza nalotem swiat jest prosty, nawet po bledzie */
-  /* luki, skret i przechyl zmieniaja sie plynnie z droga; na starcie i w ucieczce znikaja */
-  function shape() { var g = R.cg * L.smooth(250, 1100, R.z), a = R.z; R.kx = g * 2.1e-4 * Math.sin(a / 430); R.ky = g * 1.2e-4 * Math.sin(a / 610 + 0.5); R.tw = g * 5.2e-7 * Math.sin(a / 760 - 0.4); R.rl = R.sx * 0.3 - R.kx * 620; }
+  /* luki, skret i przechyl zmieniaja sie plynnie z droga; na starcie i przed wylotem sa proste */
+  function shape() { var g = L.smooth(250, 1100, R.z) * (1 - L.smooth(1, 2.7, R.out)), a = R.z; R.kx = g * 2.1e-4 * Math.sin(a / 430); R.ky = g * 1.2e-4 * Math.sin(a / 610 + 0.5); R.tw = g * 5.2e-7 * Math.sin(a / 760 - 0.4); R.rl = R.sx * 0.3 * (1 - 0.7 * L.smooth(1, 2.6, R.out)) - R.kx * 620; }
   function turned(b, A) { var s = Math.sin(A), c = Math.cos(A), t = turned.b; t.rx = b.rx * c - b.ry * s; t.ry = b.rx * s + b.ry * c; t.rz = b.rz; t.ux = b.ux * c - b.uy * s; t.uy = b.ux * s + b.uy * c; t.uz = b.uz; t.fx = b.fx * c - b.fy * s; t.fy = b.fx * s + b.fy * c; t.fz = b.fz; return t; }
   turned.b = {};
   function noise(x, z) { return L.fbm(x * 0.0062 + 31, 7.3, z * 0.0062, 2); }
@@ -3164,7 +3687,7 @@ window.L = { VERSION: '27.1.1-719b9d', scenes: {} };
   function add(k, x, z, o) { var e = { k: k, x: x, z: z, y: ground(x, z) - 3, hp: k === 'reaktor' ? 60 : 20, cd: L.rand(0.5, 1.6), b: {}, fl: 0, ph: Math.random() * 9 }, q; for (q in o) e[q] = o[q]; L.basisFrom(e.b, Math.sin(e.ph), 0, Math.cos(e.ph), 0); R.objs.push(e); return e; }
   function populate() {
     var n = L.S.night;
-    while (R.gen < R.z + FAR + 200) {
+    while (R.gen < (R.out ? Math.min(R.z + FAR + 200, R.ez - 300) : R.z + FAR + 200)) {
       var z = R.gen, k = R.n++;
       if (k % 2 === 0) add('reaktor', L.rand(-170, 170), z);
       else { add('wieza', L.rand(-200, 200), z); if (n > 2 && Math.random() < 0.5) add('wieza', L.rand(-200, 200), z + 60); }
@@ -3175,8 +3698,8 @@ window.L = { VERSION: '27.1.1-719b9d', scenes: {} };
     }
   }
   Z.enter = function () {
-    node = X.node(L.S.loc); R = { x: 0, y: 105, z: 0, sx: 0, sy: 0, sp: 128, t: 0, objs: [], bombs: [], B: [], EB: [], cd: 0, bcd: 0, heat: 0, hot: false, gen: 480, n: 0, out: 0, dying: 0, inv: 1.5, side: 1, q: [], lt: [], D: [], rg: [], arc: [], slow: 0, er: 0, cin: 0, fin: false, cg: 1, kx: 0, ky: 0, tw: 0, rl: 0, fv: 0, rip: [], told: false };
-    Z.R = R; rows = {}; F.reset(); if (!pal) makePal(); L.pl.inv = 1.5; H.hintK = null; W.warm(); L.audio.more(); L.audio.mood = 'base'; L.audio.play('arrive'); H.msg(L.t('raidTip'), C.acc, 4); L.basisFrom(UPB, 0, 0, 1, 0);
+    node = X.node(L.S.loc); R = { x: 0, y: 105, z: 0, sx: 0, sy: 0, sp: 128, t: 0, objs: [], bombs: [], B: [], EB: [], cd: 0, bcd: 0, heat: 0, hot: false, gen: 480, n: 0, out: 0, dying: 0, inv: 1.5, side: 1, q: [], lt: [], D: [], rg: [], arc: [], slow: 0, er: 0, cin: 0, fin: false, zo: 0, ez: 1e9, ex: 0, kx: 0, ky: 0, tw: 0, rl: 0, fv: 0, rip: [], told: false };
+    Z.R = R; rows = {}; F.reset(); F.hor = true; if (!pal) makePal(); L.pl.inv = 1.5; H.hintK = null; W.warm(); L.audio.more(); L.audio.mood = 'base'; L.audio.play('arrive'); H.msg(L.t('raidTip'), C.acc, 4); L.basisFrom(UPB, 0, 0, 1, 0);
   };
   Z.leave = function () { I.flight = false; };
   Z.resume = function () { I.flight = true; L.audio.mood = 'base'; };
@@ -3187,7 +3710,7 @@ window.L = { VERSION: '27.1.1-719b9d', scenes: {} };
     for (i = 0; i < R.objs.length; i++) { o = R.objs[i]; d = L.len(o.x - e.x, 0, o.z - e.z); if (o.k === 'wieza' && !o.dead && d < 135) { arc(e, o); later(0.16 + d / 420, toll(o)); } else if (o.k === 'reaktor' && o.z > e.z + 20 && d < 560 && d < bd) { bd = d; nx = o; } }
     if (nx) { arc(e, nx); for (i = 1; i < 5; i++) later(i * 0.13, fuse(e, nx, i / 5.5)); } /* ogien biegnie przewodem w strone nastepnego reaktora */
     if (node.left <= 0) { /* wynik zapisany od razu: reszta to juz tylko widowisko, ktore mozna pominac */
-      node.left = 0; R.out = 0.001; R.slow = 0.95; R.EB = []; for (i = 0; i < R.objs.length; i++) if (R.objs[i].k === 'bariera') R.objs[i].dead = true; X.raidDone(node); X.save(); H.msgs = []; H.msg(L.t('raidOut'), C.acc, 4);
+      node.left = 0; R.out = 0.001; R.zo = R.z; R.ez = R.z + 2400; R.slow = 0.95; R.EB = []; for (i = 0; i < R.objs.length; i++) if (R.objs[i].k === 'bariera') R.objs[i].dead = true; X.raidDone(node); X.save(); H.msgs = []; H.msg(L.t('raidOut'), C.acc, 4);
     }
   }
   function toll(o) { return function () { if (!o.dead) hit(o, 999); }; }
@@ -3198,12 +3721,12 @@ window.L = { VERSION: '27.1.1-719b9d', scenes: {} };
   function fire(x, z, sc, p) { add('ogien', x, z, { hp: 1e9, t: 0, sc: sc, s: Math.random() * 6, p: p }); }
   function chips(x, y, z, n, sp) { var a, s; n = Math.ceil(n * [0.4, 0.55, 0.8, 1][L.qLevel]); while (n--) { a = Math.random() * L.TAU; s = sp * L.rand(0.3, 1); R.D.push({ x: x, y: y, z: z, vx: Math.cos(a) * s, vy: L.rand(50, 165), vz: Math.sin(a) * s + 30, a: a, w: L.rand(-9, 9), s: L.rand(1.6, 5.5), l: 2.6 }); } while (R.D.length > 70) R.D.shift(); }
   /* caly wybuch na gruncie: ogien, blask na skalach, fala i odlamki */
-  function blow(e, sc, n, p) { fire(e.x, e.z, sc, p); lamp(e.x, e.z, 90 + 270 * sc, 0.55 + 0.6 * sc, 0.7 + 0.5 * sc); R.rg.push({ x: e.x, z: e.z, t: 0, l: 0.55 + 0.35 * sc, m: 60 + 210 * sc }); if (R.rg.length > 5) R.rg.shift(); chips(e.x, e.y + 24 * sc + 6, e.z, n, 60 + 70 * sc); }
+  function blow(e, sc, n, p) { fire(e.x, e.z, sc, p); lamp(e.x, e.z, 90 + 270 * sc, 0.55 + 0.6 * sc, 0.7 + 0.5 * sc); R.rg.push({ x: e.x, z: e.z, t: 0, l: 0.75 + 0.5 * sc, m: 80 + 260 * sc }); if (R.rg.length > 5) R.rg.shift(); chips(e.x, e.y + 24 * sc + 6, e.z, n, 60 + 70 * sc); }
   /* ucieczka: baza peka i wybucha po obu stronach, droga na wprost zostaje wolna */
   function escape(dt) {
     var o = R.out, i, e, b = null, x, z, s; H.shake = Math.max(H.shake, 0.16 + 0.3 * L.smooth(1, 4.5, o)); R.er -= dt; R.cin -= dt;
     for (i = s = 0; i < R.objs.length; i++) if (R.objs[i].k === 'ogien' && R.objs[i].t < 2.6) s++;
-    if (R.er <= 0 && o > 0.35 && o < 5 && s < [5, 6, 8, 10][L.qLevel]) { R.er = L.lerp(0.34, 0.12, L.clamp(o / 3.5, 0, 1)) * [1.9, 1.5, 1.15, 1][L.qLevel]; s = Math.random() < 0.5 ? -1 : 1; x = L.clamp(R.x + s * L.rand(62, 260), -310, 310); z = R.z + L.rand(300, 780); i = L.rand(0.4, 0.95); blow({ x: x, y: ground(x, z), z: z }, i, 4); L.audio.play('boom', 0.25 + 0.35 * i, L.rand(0.6, 1)); }
+    if (R.er <= 0 && o > 0.35 && R.z + 800 < R.ez && s < [5, 6, 8, 10][L.qLevel]) { R.er = L.lerp(0.34, 0.12, L.clamp(o / 3.5, 0, 1)) * [1.9, 1.5, 1.15, 1][L.qLevel]; s = Math.random() < 0.5 ? -1 : 1; x = L.clamp(R.x + s * L.rand(62, 260), -310, 310); z = R.z + L.rand(300, 780); i = L.rand(0.4, 0.95); blow({ x: x, y: ground(x, z), z: z }, i, 4); L.audio.play('boom', 0.25 + 0.35 * i, L.rand(0.6, 1)); }
     if (R.cin <= 0 && o > 0.5) { R.cin = 0.3; for (i = 0; i < R.objs.length; i++) { e = R.objs[i]; if ((e.k === 'reaktor' || e.k === 'wieza') && !e.dead && e.z > R.z + 190 && e.z < R.z + 640 && (!b || e.z < b.z)) b = e; } if (b) { if (b.k === 'reaktor') reactor(b); else { b.dead = true; blow(b, 0.6, 6); L.audio.play('boom', 0.6); } } }
   }
   function leave() { L.go(node.stage === 2 ? 'space' : 'map', {}); }
@@ -3219,7 +3742,7 @@ window.L = { VERSION: '27.1.1-719b9d', scenes: {} };
   function update(dt) {
     var i, j, e, q, S = L.S, k; I.flight = true; if (R.fin) { if (W.update(dt)) leave(); return; }
     if (R.slow > 0) { R.slow -= dt; dt *= L.lerp(1, 0.3, L.smooth(0, 0.35, R.slow)); } /* ostatni reaktor pada w zwolnionym tempie */
-    R.t += dt; L.pl.inv -= dt; R.cg = 1 - L.smooth(0.15, 2.4, R.out); shape(); for (i = R.rip.length - 1; i >= 0; i--) { R.rip[i].t += dt; if (R.rip[i].t > 1.6) R.rip.splice(i, 1); }
+    R.t += dt; L.pl.inv -= dt; shape(); for (i = R.rip.length - 1; i >= 0; i--) { R.rip[i].t += dt; if (R.rip[i].t > 1.6) R.rip.splice(i, 1); }
     if (!R.told && R.z > 330 && !R.out) { R.told = true; H.msg(L.t('raidCurl'), '#a8ecff', 2.6); L.audio.play('rumble', 0.6); }
     for (i = R.q.length - 1; i >= 0; i--) { e = R.q[i]; e.t -= dt; if (e.t <= 0) { R.q.splice(i, 1); e.f(); } }
     for (i = R.lt.length - 1; i >= 0; i--) { R.lt[i].l -= dt; if (R.lt[i].l <= 0) R.lt.splice(i, 1); } for (i = R.arc.length - 1; i >= 0; i--) { R.arc[i].l -= dt; if (R.arc[i].l <= 0) R.arc.splice(i, 1); } for (i = R.rg.length - 1; i >= 0; i--) { R.rg[i].t += dt; if (R.rg[i].t >= R.rg[i].l) R.rg.splice(i, 1); }
@@ -3227,11 +3750,18 @@ window.L = { VERSION: '27.1.1-719b9d', scenes: {} };
     if (R.dying) { R.dying += dt; R.y = Math.max(ground(R.x, R.z) + 8, R.y - 50 * dt); R.z += 60 * dt; if (Math.random() < 0.3) F.boom(R.x + L.rand(-30, 30), R.y, R.z + 70, 9, '#ff7a3c'); F.update(dt); setCam(); if (R.dying > 2) { X.loseShip(); L.go(S.phase === 'lost' ? 'over' : 'map', { died: true }); } return; }
     R.sx = L.damp(R.sx, I.x, 8, dt); R.sy = L.damp(R.sy, I.y, 8, dt);
     var bst = I.boost && S.oil > 0.5; if (bst) S.oil = Math.max(0, S.oil - 0.9 * dt);
-    R.fv = L.damp(R.fv, bst ? 1 : R.out ? 0.7 : 0.25 * curl(R.z), 3, dt);
-    R.sp = L.damp(R.sp, R.out ? (bst ? 340 : 245) : bst ? 215 : 128, 2, dt); R.z += R.sp * dt;
+    R.fv = L.damp(R.fv, R.out ? 0.7 + 1.1 * L.smooth(1, 1.9, R.out) : bst ? 1 : 0.25 * curl(R.z), 3, dt);
+    R.sp = L.damp(R.sp, R.out ? L.lerp(245, 1150, L.smooth(1, 2.7, R.out)) : bst ? 215 : 128, R.out ? 4 : 2, dt); R.z += R.sp * dt; /* w ucieczce dopalacz ciagnie sam */
     R.x = L.clamp(R.x + R.sx * 165 * dt, -285, 285); R.y += -R.sy * 95 * dt;
-    if (R.out) { k = R.out; R.out += dt; for (i = 0; i < 4; i++) if (k < 0.3 + i * 1.3 && R.out >= 0.3 + i * 1.3) L.audio.play('rumble', 0.55 + i * 0.14); escape(dt); R.y += 330 * L.smooth(3.7, 5, R.out) * dt; if (R.out > 5.3) { R.fin = true; F.reset(); W.start(node); return; } }
-    q = ground(R.x, R.z + 12); if (R.out < 3.7) R.y = Math.min(R.y, 175);
+    if (R.out) {
+      k = R.out; R.out += dt; for (i = 0; i < 4; i++) if (k < 0.3 + i * 1.3 && R.out >= 0.3 + i * 1.3) L.audio.play('rumble', 0.55 + i * 0.14); escape(dt);
+      if (k < 1 && R.out >= 1) { L.audio.play('jump', 1, 0.8); L.audio.play('blast', 0.5, 1.4); H.shake = 1; H.flash = 0.6; H.flashCol = '#7fdcff'; H.msgs = []; H.msg(L.t('raidTurbo'), '#a8ecff', 2.4); }
+      k = L.smooth(1, 2.4, R.out); R.x = L.damp(R.x, 0, 2.6 * k, dt); R.y = L.damp(R.y, 236, 2.2 * k, dt); /* autopilot prowadzi srodkiem rury do wylotu */
+      if (!R.ex && R.z >= R.ez) { R.ex = 0.001; R.objs = []; R.rg = []; R.arc = []; R.bombs = []; H.shake = 1; L.audio.play('blast', 0.8, 0.8); L.audio.play('arrive', 0.7); } else if (R.ex) R.ex += dt;
+      if (R.ex > 1.45 || R.out > 9) { R.fin = true; F.reset(); W.start(node); return; }
+      if (R.ex) { setCam(); F.update(dt); return; }
+    }
+    q = ground(R.x, R.z + 12); if (!R.out) R.y = Math.min(R.y, 175);
     if (R.y < q + 13) { R.y = q + 15; if (L.pl.inv <= 0) { hurt(12); L.pl.inv = 0.7; } }
     populate(); X.regen(dt); setCam();
     R.cd -= dt; R.bcd -= dt; R.heat = Math.max(0, R.heat - (R.hot ? 0.5 : 0.3) * (1 + 0.3 * X.up('cool')) * dt); if (R.hot && R.heat < 0.25) R.hot = false;
@@ -3240,7 +3770,7 @@ window.L = { VERSION: '27.1.1-719b9d', scenes: {} };
       var best = null, ba = L.opt.assist ? 0.12 : 0.03, ax = cam.x + cam.fx * 700, ay = cam.y + cam.fy * 700, az = cam.z + cam.fz * 700;
       for (i = 0; i < R.objs.length; i++) { e = R.objs[i]; if (e.dead || e.hp > 1e6) continue; q = L.toCam(e.x, cy(e), e.z); if (q.z < 50 || q.z > 950) continue; k = Math.sqrt(q.x * q.x + q.y * q.y) / q.z; if (k < ba) { ba = k; best = e; } }
       if (best) { ax = best.x; ay = cy(best); az = best.z; }
-      var ox = R.x + 7 * R.side, oy = R.y - 6, oz = R.z + 4, dx = ax - ox, dy = ay - oy, dz = az - oz, l = L.len(dx, dy, dz); R.B.push({ x: ox, y: oy, z: oz, dx: dx / l, dy: dy / l, dz: dz / l, l: 1 }); L.audio.play('lance', 0.5);
+      var ox = R.x + 7 * R.side, oy = R.y - 6, oz = R.z + 4, dx = ax - ox, dy = ay - oy, dz = az - oz, l = L.len(dx, dy, dz); R.B.push({ x: ox, y: oy, z: oz, dx: dx / l, dy: dy / l, dz: dz / l, l: 1 }); F.muzzle(R.side); L.audio.play('lance', 0.5);
     }
     if (I.flare && R.bcd <= 0 && !R.out) { R.bcd = 0.42; L.audio.play('flare', 0.7, 0.8); R.bombs.push({ x: R.x, y: R.y - 6, z: R.z, vx: R.sx * 50, vy: -14, vz: R.sp + 105 }); }
     for (i = R.bombs.length - 1; i >= 0; i--) {
@@ -3266,7 +3796,7 @@ window.L = { VERSION: '27.1.1-719b9d', scenes: {} };
   }
   function sag(e, x) { return e.y + x * e.sl; }
   function setCam() {
-    var b = {}, k = H.shake * 4, up = L.smooth(3.7, 5.1, R.out); L.basisFrom(b, R.sx * 0.3, -0.17 - R.sy * 0.2 * (1 - up) + 1.05 * up, 1, 0); var c = Math.cos(R.rl), s = Math.sin(R.rl);
+    var b = {}, k = H.shake * 4, up = L.smooth(1, 2.6, R.out); L.basisFrom(b, R.sx * 0.3 * (1 - up), (-0.17 - R.sy * 0.2) * (1 - up), 1, 0); /* przed wylotem wzrok idzie na wprost */ var c = Math.cos(R.rl), s = Math.sin(R.rl);
     cam.x = R.x + L.rand(-k, k); cam.y = R.y + L.rand(-k, k); cam.z = R.z; cam.fx = b.fx; cam.fy = b.fy; cam.fz = b.fz;
     cam.rx = b.rx * c - b.ux * s; cam.ry = b.ry * c - b.uy * s; cam.rz = b.rz * c - b.uz * s; cam.ux = b.ux * c + b.rx * s; cam.uy = b.uy * c + b.ry * s; cam.uz = b.uz * c + b.rz * s;
   }
@@ -3305,22 +3835,26 @@ window.L = { VERSION: '27.1.1-719b9d', scenes: {} };
   }
   function hsh(a, b, s) { var h = ((a * 73856093) ^ (b * 19349663) ^ (s * 83492791)) >>> 0; h = (h ^ (h >>> 13)) >>> 0; h = (h * 1103 + 12345) >>> 0; return ((h ^ (h >>> 7)) >>> 0) % 997 / 997; }
   function rift(iz, n, cz, k) {
-    var c = L.ctx, d = iz * cz - R.z, j, i, h, x, y, q = 0, w, E = rift.e; if (d > 900 || d < -cz) return; c.beginPath();
+    var c = L.ctx, d = iz * cz - R.z, j, i, h, x, y, q = 0, w, E = rift.e, hi = L.q.hi, zas = hi ? 900 : 520; if (d > zas || d < -cz) return; if (!hi) k *= 0.55; /* rura jest teraz zamknieta az do wylotu: na slabszych mniej pekniec i tylko blisko */ c.beginPath();
     for (j = 0; j < n; j++) {
       if (SZA[j] < 12 || SZA[j + 1] < 12 || Math.max(SXA[j], SXA[j + 1], SXB[j], SXB[j + 1]) < 0 || Math.min(SXA[j], SXA[j + 1], SXB[j], SXB[j + 1]) > V.W || Math.min(SYB[j], SYB[j + 1]) > V.H || hsh(iz, j, 5) > k) continue;
       gx[0] = SXA[j]; gx[1] = SXA[j + 1]; gx[2] = SXB[j + 1]; gx[3] = SXB[j]; gy[0] = SYA[j]; gy[1] = SYA[j + 1]; gy[2] = SYB[j + 1]; gy[3] = SYB[j]; gq[0] = 1 / SZA[j]; gq[1] = 1 / SZA[j + 1]; gq[2] = 1 / SZB[j + 1]; gq[3] = 1 / SZB[j];
       E[0] = hsh(iz, j, 1); E[1] = hsh(iz + 1, j, 1); E[2] = hsh(iz, j, 2); E[3] = hsh(iz, j + 1, 2); gp(0.3 + 0.4 * hsh(iz, j, 3), 0.3 + 0.4 * hsh(iz, j, 4)); x = PX; y = PY;
       for (i = 0; i < 4; i++) { h = E[i]; if (h > 0.66) continue; h = 0.2 + h * 0.9; if (i === 0) gp(h, 0); else if (i === 1) gp(h, 1); else if (i === 2) gp(0, h); else gp(1, h); w = hsh(iz + i, j, 6) - 0.5; c.moveTo(PX, PY); c.lineTo(PX + (x - PX) * 0.3 + (PY - y) * 0.3 * w, PY + (y - PY) * 0.3 - (PX - x) * 0.1 * w); c.lineTo(PX + (x - PX) * 0.62 - (PY - y) * 0.34 * w, PY + (y - PY) * 0.62 + (PX - x) * 0.12 * w); c.lineTo(x, y); q = 1; }
     }
-    if (!q) return; w = V.f / Math.max(36, d) * (0.5 + 0.5 * k); h = L.clamp((900 - d) / 400, 0, 1); c.lineJoin = c.lineCap = 'round'; if (L.q.hi && d < 420) { c.globalAlpha = 0.5 * h; c.strokeStyle = '#1a0a08'; c.lineWidth = 5.5 * w; c.stroke(); } L.add(); if (L.q.hi) { c.globalAlpha = 0.13 * h; c.strokeStyle = '#ff5a1e'; c.lineWidth = Math.min(40 * V.u, 15 * w); c.stroke(); } c.globalAlpha = 0.62 * h; c.strokeStyle = '#ff6a22'; c.lineWidth = Math.max(1, 3.6 * w); c.stroke(); c.globalAlpha = h; c.strokeStyle = '#ffd68c'; c.lineWidth = Math.max(0.6, 1.1 * w); c.stroke(); L.norm(); c.lineJoin = 'miter'; c.lineCap = 'butt'; c.beginPath();
+    if (!q) return; w = V.f / Math.max(36, d) * (0.5 + 0.5 * k); h = L.clamp((zas - d) / (hi ? 400 : 200), 0, 1); c.lineJoin = c.lineCap = 'round'; if (L.q.hi && d < 420) { c.globalAlpha = 0.5 * h; c.strokeStyle = '#1a0a08'; c.lineWidth = 5.5 * w; c.stroke(); } L.add(); if (L.q.hi) { c.globalAlpha = 0.13 * h; c.strokeStyle = '#ff5a1e'; c.lineWidth = Math.min(40 * V.u, 15 * w); c.stroke(); } c.globalAlpha = 0.62 * h; c.strokeStyle = '#ff6a22'; c.lineWidth = Math.max(1, 3.6 * w); c.stroke(); c.globalAlpha = h; c.strokeStyle = '#ffd68c'; c.lineWidth = Math.max(0.6, 1.1 * w); c.stroke(); L.norm(); c.lineJoin = 'miter'; c.lineCap = 'butt'; c.beginPath();
   }
   rift.e = [0, 0, 0, 0];
   /* fala uderzeniowa pelznie po nierownym gruncie */
   function waves() {
-    var c = L.ctx, i, j, e, p, k, r, a, n = L.q.hi ? 42 : 16, on; L.add();
-    for (i = 0; i < R.rg.length; i++) { e = R.rg[i]; k = e.t / e.l; r = e.m * Math.sqrt(k); on = false; c.beginPath(); for (j = 0; j <= n; j++) { a = j / n * L.TAU; p = { x: e.x + Math.cos(a) * r, z: e.z + Math.sin(a) * r }; p = L.toCam(p.x, Math.min(ground(p.x, p.z), cap(p.z)) + 3, p.z); if (p.z < 12) { on = false; continue; } if (on) c.lineTo(p.sx, p.sy); else c.moveTo(p.sx, p.sy); on = true; }
-      k = 1 - k; p = V.f / Math.max(60, e.z - R.z); c.strokeStyle = '#ff8a3c'; c.globalAlpha = k * 0.45; c.lineWidth = Math.max(1.5, 16 * p * k); c.stroke(); c.strokeStyle = '#fff0d0'; c.globalAlpha = k; c.lineWidth = Math.max(0.8, 3.4 * p * k); c.stroke(); }
-    for (i = 0; i < R.arc.length; i++) { e = R.arc[i]; c.beginPath(); on = false; n = 9; for (j = 0; j <= n; j++) { k = j / n; r = j && j < n ? 11 : 0; p = L.toCam(L.lerp(e.a.x, e.b.x, k) + L.rand(-r, r), L.lerp(e.a.y, e.b.y, k) + 34 + Math.sin(k * Math.PI) * 26 + L.rand(-r, r), L.lerp(e.a.z, e.b.z, k)); if (p.z < 12) { on = false; continue; } if (on) c.lineTo(p.sx, p.sy); else c.moveTo(p.sx, p.sy); on = true; }
+    var c = L.ctx, i, j, e, p, k, r, a, b, q, w, x, z, n = L.q.hi ? 40 : 16, on; L.add(); c.lineJoin = 'round';
+    for (i = 0; i < R.rg.length; i++) {
+      e = R.rg[i]; k = e.t / e.l; r = e.m * (1 - (1 - k) * (1 - k) * (1 - k)); k = 1 - k; w = V.f / Math.max(60, e.z - R.z);
+      for (b = L.q.hi ? 0 : 2; b < 4; b++) { /* ogon, zar, blask, brzeg */
+        if (b < 3) { q = r * [0.72, 0.86, 1, 1][b]; on = false; c.beginPath(); for (j = 0; j <= n; j++) { a = j / n * L.TAU; x = e.x + Math.cos(a) * q; z = e.z + Math.sin(a) * q; p = L.toCam(x, Math.min(ground(x, z), cap(z)) + 3, z); if (p.z < 12) { on = false; continue; } if (on) c.lineTo(p.sx, p.sy); else c.moveTo(p.sx, p.sy); on = true; } }
+        c.strokeStyle = ['#ff3a10', '#ff6a24', '#ff8a3c', '#fff0d0'][b]; c.globalAlpha = k * [0.17, 0.2, 0.3, 0.85][b]; c.lineWidth = Math.min([46, 30, 15, 2.2][b] * V.u, Math.max(0.8, [60, 38, 17, 2.4][b] * w * (0.35 + 0.65 * k))); c.stroke(); }
+    }
+    c.lineJoin = 'miter'; for (i = 0; i < R.arc.length; i++) { e = R.arc[i]; c.beginPath(); on = false; n = 9; for (j = 0; j <= n; j++) { k = j / n; r = j && j < n ? 11 : 0; p = L.toCam(L.lerp(e.a.x, e.b.x, k) + L.rand(-r, r), L.lerp(e.a.y, e.b.y, k) + 34 + Math.sin(k * Math.PI) * 26 + L.rand(-r, r), L.lerp(e.a.z, e.b.z, k)); if (p.z < 12) { on = false; continue; } if (on) c.lineTo(p.sx, p.sy); else c.moveTo(p.sx, p.sy); on = true; }
       k = e.l / 0.55; c.strokeStyle = '#4fd2ff'; c.globalAlpha = k * 0.5; c.lineWidth = 5 * V.u; c.stroke(); c.strokeStyle = '#f2fdff'; c.globalAlpha = k; c.lineWidth = 1.6 * V.u; c.stroke(); }
     L.norm();
   }
@@ -3348,21 +3882,29 @@ window.L = { VERSION: '27.1.1-719b9d', scenes: {} };
     if (ring) { c.beginPath(); for (j = 0; j <= n; j++) { if (SZA[j] < 12) { on = false; continue; } if (on) c.lineTo(SXA[j], SYA[j]); else c.moveTo(SXA[j], SYA[j]); on = true; } c.lineWidth = w; c.stroke(); if (hi) { c.globalAlpha = a * 0.28; c.lineWidth = w * 4.5; c.stroke(); } }
     if (hi) L.norm(); c.globalAlpha = 1; c.lineJoin = 'miter';
   }
+  /* wyrwany brzeg rury przy wylocie: rozzarzony krag w kolorze ognia */
+  function rim(n, d, a) { var c = L.ctx, j, k, on, w = V.f / Math.max(30, d); L.add(); c.lineJoin = 'round'; c.beginPath(); for (j = 0, on = false; j <= n; j++) { if (!OKB[j]) { on = false; continue; } if (on) c.lineTo(SXB[j], SYB[j]); else c.moveTo(SXB[j], SYB[j]); on = true; } for (k = L.q.hi ? 0 : 1; k < 3; k++) { c.globalAlpha = a * [0.2, 0.5, 1][k]; c.strokeStyle = ['#ff5a1e', '#ff9a4a', '#fff0d0'][k]; c.lineWidth = Math.max(1, [60, 20, 5][k] * w); c.stroke(); } c.lineJoin = 'miter'; L.norm(); }
+  /* juz na zewnatrz: fala z wnetrza bazy dogania statek i wyprzedza go */
+  function sweep() {
+    var c = L.ctx, i, z, r, a; L.add(); for (i = 0; i < 2; i++) { z = (R.ex - 0.1 - i * 0.28) * 1500; if (z <= 0) continue; r = V.f * (560 + z * 0.35) / (z + 30); a = L.clamp(z / 120, 0, 1) * L.clamp(1.25 - R.ex * 0.75, 0, 1) * L.clamp(2.6 - r / V.W, 0, 1); if (a <= 0.01) continue;
+      if (L.qLevel > 0) { c.globalAlpha = a; c.drawImage(L.wave(i), V.cx - r, V.cy - r, r * 2, r * 2); } c.globalAlpha = a * 0.8; c.strokeStyle = i ? '#bfe6ff' : '#ffd9a8'; c.lineWidth = Math.max(1, 3 * V.u * a); c.beginPath(); c.arc(V.cx, V.cy, r * 0.925, 0, L.TAU); c.stroke(); } L.norm();
+  }
   /* smugi pedu: nieruchome punkty, dlugosc zalezy od predkosci */
   function streaks() {
     var c = L.ctx, n = [6, 9, 18, 26][L.qLevel], i, e, z, p, x, y, l = 14 + R.sp * (0.16 + 0.22 * R.fv), on = L.q.hi; if (!ST.length) { var r = L.rng(77); for (i = 0; i < 26; i++) ST.push([(r() * 2 - 1) * 470, 14 + r() * 150, r() * 900]); }
     c.beginPath(); for (i = 0; i < n; i++) { e = ST[i]; z = e[2] - R.z; z = R.z + 24 + z - Math.floor(z / 900) * 900; p = L.toCam(e[0], e[1], z); if (p.z < 10) continue; x = p.sx; y = p.sy; p = L.toCam(e[0], e[1], z + l); c.moveTo(x, y); c.lineTo(p.sx, p.sy); }
-    if (on) L.add(); c.strokeStyle = '#a8e4ff'; c.globalAlpha = 0.3 + 0.35 * R.fv; c.lineWidth = Math.max(0.8, 1.2 * V.u); c.stroke(); L.norm();
+    if (on) L.add(); c.strokeStyle = '#a8e4ff'; c.globalAlpha = Math.min(1, 0.3 + 0.35 * R.fv); c.lineWidth = Math.max(0.8, 1.2 * V.u); c.stroke(); L.norm();
   }
   function draw() {
-    var c = L.ctx, n = L.q.gw, m = L.q.gd, cz = FAR / m, cx = 1150 / n, i, j, e, p, u = V.u, S = L.S, g, LT, gl, q; if (!R) return; if (R.fin) { W.draw(); if (H.topBtns(L.t('skip'))) leave(); return; } setCam(); L.drawSky(0, 'baza'); g = L.smooth(0.3, 4, R.out); LT = R.lt; var kf = curl(R.z + FAR), kr;
+    var c = L.ctx, n = L.q.gw, m = L.q.gd, cz = FAR / m, cx = 1150 / n, i, j, e, p, u = V.u, S = L.S, g, LT, gl, q; if (!R) return; if (R.fin) { W.draw(); if (H.topBtns(L.t('skip'))) leave(); return; } setCam(); L.drawSky(0, 'baza'); g = L.smooth(0.3, 4, R.out); LT = R.lt; var kf = curl(R.z + FAR), kr, mo = R.out ? L.smooth(FAR * 1.35, FAR * 0.5, R.ez - R.z) : 0 /* ile widac juz wylotu */, ngt = 1 - mo;
     /* luna nad horyzontem */
-    p = L.dirCam(0, -0.02, 1); L.add(); L.glow(p.sx, p.sy, V.W * (0.7 + 0.25 * g), '#c2452c', 0.5 + 0.5 * g, true); if (g > 0) L.glow(p.sx, p.sy, V.W * 0.5, '#ff9a4a', g * (0.7 + 0.2 * Math.sin(R.t * 11)), true); L.glow(p.sx - V.W * 0.28, p.sy - V.H * 0.12, V.W * 0.42, '#2a62a8', 0.55, true); L.norm();
+    p = L.dirCam(0, -0.02, 1); L.add(); L.glow(p.sx, p.sy, V.W * (0.7 + 0.25 * g), '#c2452c', (0.5 + 0.5 * g) * ngt, true); if (g > 0) L.glow(p.sx, p.sy, V.W * 0.5, '#ff9a4a', g * (0.7 + 0.2 * Math.sin(R.t * 11)) * ngt, true); L.glow(p.sx - V.W * 0.28, p.sy - V.H * 0.12, V.W * 0.42, '#2a62a8', 0.55, true); L.norm();
     if (kf < 0.97) { c.save(); p = L.toCam(cam.x, cam.y - 0.06 * FAR, R.z + FAR); c.translate(p.sx, p.sy); c.rotate(-R.rl - R.tw * FAR * FAR); c.globalAlpha = 1 - kf; c.fillStyle = 'rgb(24,22,34)'; c.fillRect(-V.W * 1.5, 0, V.W * 3, V.H * 2); c.restore(); }
-    if (kf > 0.05) { /* swiatlo na koncu rury */ p = L.toCam(cam.x, Math.min(RT * 1.25, RT / kf), R.z + FAR); L.add(); i = NEON[((Math.floor((R.z + FAR) / 420) % 6) + 6) % 6]; L.glow(p.sx, p.sy, 560 * kf / FAR * V.f, i, 0.9, true); L.glow(p.sx, p.sy, 250 * kf / FAR * V.f, i, 0.5 * kf, false); L.norm(); }
-    var i0 = Math.floor(R.z / cz) - 1, far = i0 + m, hA, hB = row(far, cz, cx, n), lt = L.lightCam(LIGHT), lc = { x: lt.x, y: lt.y, z: lt.z }, objs = R.objs.slice().sort(function (a, b) { return b.z - a.z; }), oi = 0;
+    if (kf > 0.05) { /* swiatlo na koncu rury */ p = L.toCam(cam.x, Math.min(RT * 1.25, RT / kf), R.z + FAR); L.add(); i = NEON[((Math.floor((R.z + FAR) / 420) % 6) + 6) % 6]; L.glow(p.sx, p.sy, 560 * kf / FAR * V.f, i, 0.9 * ngt, true); L.glow(p.sx, p.sy, 250 * kf / FAR * V.f, i, 0.5 * kf * ngt, false); L.norm(); }
+    if (mo > 0) { /* gwiazdy za wylotem: swiatlo bije w oczy, a im blizej, tym bardziej widac samo niebo */ q = Math.max(60, R.ez - R.z); p = L.dirCam(0, 0, 1); L.add(); L.glow(p.sx, p.sy, Math.min(V.W * 1.3, RT * 1.5 / q * V.f), '#8fd0ff', mo * L.clamp(q / 700, 0, 0.95) * (R.ex ? 0 : 1), true); L.glow(p.sx, p.sy, Math.min(V.W * 0.5, RT * 0.5 / q * V.f), '#e6f6ff', mo * L.clamp(q / 900, 0, 0.9) * (R.ex ? 0 : 1), false); L.norm(); }
+    var i0 = Math.floor(R.z / cz) - 1, far = Math.min(i0 + m, Math.floor(R.ez / cz)), hA, hB = far >= i0 ? row(far, cz, cx, n) : null, lt = L.lightCam(LIGHT), lc = { x: lt.x, y: lt.y, z: lt.z }, objs = R.objs.slice().sort(function (a, b) { return b.z - a.z; }), oi = 0;
     for (i in rows) if (+i < i0 - 1) delete rows[i];
-    proj(far, hB, cz, cx, n, SXB, SYB, OKB, SZB);
+    if (hB) proj(far, hB, cz, cx, n, SXB, SYB, OKB, SZB); if (hB && mo > 0) rim(n, far * cz - R.z, mo);
     for (i = far - 1; i >= i0; i--) {
       hA = row(i, cz, cx, n); proj(i, hA, cz, cx, n, SXA, SYA, OKA, SZA); var fog = L.clamp(Math.round((i * cz - R.z) / FAR * 24), 0, 24); kr = curl((i + 0.5) * cz);
       for (j = 0; j < n; j++) {
@@ -3377,21 +3919,20 @@ window.L = { VERSION: '27.1.1-719b9d', scenes: {} };
       var t; t = SXA; SXA = SXB; SXB = t; t = SYA; SYA = SYB; SYB = t; t = OKA; OKA = OKB; OKB = t; t = SZA; SZA = SZB; SZB = t; hB = hA;
     }
     while (oi < objs.length) drawObj(objs[oi++], lc);
-    streaks(); if (R.rg.length || R.arc.length) waves(); if (R.D.length) W.chips(R.D);
+    if (R.ex) sweep(); streaks(); if (R.rg.length || R.arc.length) waves(); if (R.D.length) W.chips(R.D);
     /* znacznik upadku zagwi */
     if (!R.out && !R.dying) {
       e = aimPoint(); p = L.toCam(e.x, e.y + 2, e.z); if (p.z > 10) { var lock = false; for (i = 0; i < R.objs.length; i++) if (R.objs[i].k === 'reaktor' && L.len(R.objs[i].x - e.x, 0, R.objs[i].z - e.z) < 58) lock = true; var r = 46 / p.z * V.f;
         c.save(); c.translate(p.sx, p.sy); c.rotate(-R.rl); c.scale(1, 0.38); c.strokeStyle = lock ? C.ember : 'rgba(160,225,255,0.75)'; c.lineWidth = (lock ? 4 : 2) * u; c.beginPath(); c.arc(0, 0, r * (lock ? 1 + 0.08 * Math.sin(R.t * 18) : 1), 0, L.TAU); c.stroke(); c.beginPath(); c.arc(0, 0, r * 0.22, 0, L.TAU); c.stroke(); c.restore(); }
     }
-    L.add(); c.lineCap = 'round';
-    for (i = 0; i < R.B.length; i++) { e = R.B[i]; p = L.toCam(e.x, e.y, e.z); if (p.z < 8) continue; var ax = p.sx, ay = p.sy, w = Math.max(1.6, 420 / p.z * u); p = L.toCam(e.x - e.dx * 46, e.y - e.dy * 46, e.z - e.dz * 46); if (p.z < 6) continue; c.strokeStyle = '#1f9dff'; c.globalAlpha = 0.6; c.lineWidth = w * 1.9; c.beginPath(); c.moveTo(p.sx, p.sy); c.lineTo(ax, ay); c.stroke(); c.strokeStyle = '#eafaff'; c.globalAlpha = 1; c.lineWidth = w * 0.8; c.stroke(); } c.lineCap = 'butt';
-    for (i = 0; i < R.EB.length; i++) { e = R.EB[i]; p = L.toCam(e.x, e.y, e.z); if (p.z > 5) L.glow(p.sx, p.sy, Math.max(3 * u, 9 / p.z * V.f), '#ff5a4a', 0.9, false); }
+    F.bolts(R.B);
+    for (i = 0; i < R.EB.length; i++) { e = R.EB[i]; p = L.toCam(e.x, e.y, e.z); if (p.z > 5) F.shot(p.sx, p.sy, Math.max(3 * u, 9 / p.z * V.f), '#ff5a4a', 0.9); }
     for (i = 0; i < R.bombs.length; i++) { e = R.bombs[i]; p = L.toCam(e.x, e.y, e.z); if (p.z > 5) L.glow(p.sx, p.sy, Math.max(4 * u, 12 / p.z * V.f), '#7fdcff', 1, false); } L.norm(); F.draw();
-    if (g > 0) { /* ogien dogania statek z bokow i z tylu */ L.add(); q = g * (0.75 + 0.25 * Math.sin(R.t * 17)); L.glow(-V.W * 0.06, V.H * 0.8, V.W * 0.42, '#ff6a2a', q, true); L.glow(V.W * 1.06, V.H * 0.8, V.W * 0.42, '#ff6a2a', q, true); L.glow(V.W / 2, V.H * 1.12, V.W * 0.55, '#ffb04a', q * L.smooth(2, 4.6, R.out), true); L.norm(); }
+    if (g > 0) { /* ogien dogania statek z bokow i z tylu */ L.add(); q = g * (0.75 + 0.25 * Math.sin(R.t * 17)) * (1 - 0.75 * L.smooth(0, 0.8, R.ex)); L.glow(-V.W * 0.06, V.H * 0.8, V.W * 0.42, '#ff6a2a', q, true); L.glow(V.W * 1.06, V.H * 0.8, V.W * 0.42, '#ff6a2a', q, true); L.glow(V.W / 2, V.H * 1.12, V.W * 0.55, '#ffb04a', q * L.smooth(2, 4.6, R.out), true); L.norm(); }
     if (R.dying) { c.globalAlpha = L.clamp(R.dying / 2, 0, 1); c.fillStyle = '#1a0508'; c.fillRect(0, 0, V.W, V.H); c.globalAlpha = 1; L.text(L.t('died'), V.W / 2, V.H * 0.42, 22, C.red, 'center', 700); return; }
-    if (R.out > 4.7) { c.globalAlpha = L.clamp((R.out - 4.7) / 0.55, 0, 1); c.fillStyle = '#fff1dc'; c.fillRect(0, 0, V.W, V.H); c.globalAlpha = 1; }
+    if (R.ex > 0.95) { c.globalAlpha = L.clamp((R.ex - 0.95) / 0.45, 0, 1); c.fillStyle = '#fff1dc'; c.fillRect(0, 0, V.W, V.H); c.globalAlpha = 1; }
     H.vignette(); H.cockpit(R.sx); if (!R.out) H.reticle(V.cx, V.cy, R.heat, false, R.hot); H.bars(true); L.bend = null; radar(); L.bend = bend; H.zones('brand');
-    if (R.out) L.text(L.t('run'), V.W / 2, V.st + (V.portrait ? 50 : 20) * u, 20 + 2 * Math.sin(R.t * 12), Math.sin(R.t * 12) > 0 ? '#ffe9c8' : C.red, 'center', 800); else L.text(L.t('cocoons') + '  ' + (node.total - node.left) + '/' + node.total, V.W / 2, V.st + (V.portrait ? 50 : 18) * u, 14, C.foe, 'center', 700);
+    if (R.ex) { /* cisza: juz sie udalo */ } else if (R.out) L.text(L.t('run'), V.W / 2, V.st + (V.portrait ? 50 : 20) * u, 20 + 2 * Math.sin(R.t * 12), Math.sin(R.t * 12) > 0 ? '#ffe9c8' : C.red, 'center', 800); else L.text(L.t('cocoons') + '  ' + (node.total - node.left) + '/' + node.total, V.W / 2, V.st + (V.portrait ? 50 : 18) * u, 14, C.foe, 'center', 700);
     H.drawMsgs(V.st + (V.portrait ? 74 : 44) * u); if (H.topBtns(L.t(R.out ? 'skip' : 'abort'))) { if (R.out) leave(); else { X.save(); L.go('map', {}); } }
   }
   function radar() { var l = [], i, e; for (i = 0; i < R.objs.length; i++) { e = R.objs[i]; if (e.k === 'reaktor') e.rc = '#ffb04a'; else if (e.k === 'wieza' || e.air) e.rc = '#ff5a4a'; else continue; l.push({ x: e.x, y: cam.y, z: e.z, rc: e.rc, big: e.k === 'reaktor' }); } H.radar(l); }
@@ -3452,14 +3993,20 @@ window.L = { VERSION: '27.1.1-719b9d', scenes: {} };
       var best = L.store.get('best'), fy = Ht - V.sb - 11 * u; if (best && !po) L.text(L.t('best') + ': ' + best.score + ' · ' + L.t('night') + ' ' + best.night, W - V.sr - 10 * u, V.st + 14 * u, 10.5, C.acc, 'right', 700);
       L.ctx.fillStyle = 'rgba(4,7,13,0.55)'; L.ctx.fillRect(0, fy - (po ? 24 : 11) * u, W, Ht); /* podklad pod drobny druk */
       var of = L.offline, pw = 190 * u; if (of.ph !== 'ready' || of.later) U.update(po ? W / 2 - pw / 2 : W - V.sr - 10 * u - pw, fy - (po ? 52 : 40) * u, pw);
-      if (po) L.text(L.t('credit'), W - V.sr - 10 * u, fy - 13 * u, 9, C.ink, 'right', 600, 0.8); else L.text(L.t('credit'), V.sl + 10 * u, fy, 9, C.ink, 'left', 600, 0.8);
+      /* podpis otwiera historie pierwowzoru (about.js) */
+      var cr = L.t('credit') + '  \u203a', cw = Math.min(L.textW(cr, 9, 700), W - V.sl - V.sr - 20 * u), cx0 = po ? W - V.sr - 10 * u - cw : V.sl + 10 * u, cy0 = po ? fy - 13 * u : fy, hot = U.hot === 'credit' && I.mode === 'mouse' || U.press === 'credit' || U.focus === 'credit' && (I.mode === 'key' || I.mode === 'pad');
+      L.text(cr, cx0, cy0, 9, hot ? '#ffffff' : C.acc, 'left', 700, hot ? 1 : 0.9); L.ctx.globalAlpha = hot ? 1 : 0.5; L.ctx.fillStyle = C.acc; L.ctx.fillRect(cx0, cy0 + 6 * u, cw, Math.max(1, 0.8 * u)); L.ctx.globalAlpha = 1;
+      if (U.area('credit', cx0 - 8 * u, cy0 - 16 * u, cw + 16 * u, 26 * u)) { L.audio.play('ui'); L.go('about', { back: 'title' }); }
+      if (U.button('tv', W - V.sr - 88 * u, V.st + (best && !po ? 24 : 8) * u, 78 * u, 24 * u, L.t('tv') + ': ' + L.t(L.opt.tv ? 'on' : 'off'), { size: 9.5 })) { L.opt.tv = !L.opt.tv; L.tv.sync(); L.saveOpt(); }
+      if (I.full.can() && U.button('full', W - V.sr - (88 + 126) * u, V.st + (best && !po ? 24 : 8) * u, 120 * u, 24 * u, full(), { size: 9.5 })) I.full.toggle();
       L.text((of.ready ? '● ' : '○ ') + L.t(of.ready ? 'offline' : 'offlineWait') + (of.ready || !of.p ? '' : ' ' + Math.round(of.p * 100) + '%') + '  ·  ' + L.VERSION, W - V.sr - 10 * u, fy, 9, L.offline.ready ? '#8dffc8' : C.ink, 'right', 600, L.offline.on ? 0.95 : 0);
     }
   };
+  function full() { return L.t('full') + ': ' + L.t(I.full.on() ? 'on' : 'off'); } /* klikniecie mysza obsluguje input.js, tu trafia tylko klawiatura i pad */
   function begin() { X.newGame(L.opt.diff); L.go('brief', {}); }
 
   /* ---------- wstep ---------- */
-  Sc.brief = { t: 0, enter: function () { this.t = 0; this.c = 0; L.planetWarm('g:oruna'); }, update: function (dt) { this.t += dt; }, draw: function () {
+  Sc.brief = { t: 0, enter: function () { this.t = 0; this.c = 0; L.sky.warm(X.node(L.S.loc)); }, update: function (dt) { this.t += dt; }, draw: function () {
     var u = V.u, ls, i, y, w = Math.min(V.W - 50 * u, 400 * u); face(0.5, 0.1); L.drawSky(0, 'pustka', 0.6); L.drawSun(-0.05, 0.28, 0.9, 0.07 * (0.8 + 0.2 * Math.sin(this.t * 2.2)), this.t);
     L.ctx.fillStyle = 'rgba(5,6,15,0.45)'; L.ctx.fillRect(0, 0, V.W, V.H); ls = L.wrap(L.t('story'), w, 15, 600); y = V.H / 2 - (ls.length * 20 + 50) / 2 * u;
     for (i = 0; i < ls.length; i++) L.text(ls[i], V.W / 2, y + i * 20 * u, 15, C.ink, 'center', 600, L.clamp(this.t * 2.5 - i * 0.35, 0, 1));
@@ -3470,12 +4017,14 @@ window.L = { VERSION: '27.1.1-719b9d', scenes: {} };
   var mp = { sel: -1, t: 0, fast: false, from: null, trail: [] };
   function mpos(x, y) { var k = mp.k; return [mp.cx + x * k, mp.cy + y * k * mp.tilt]; }
   Sc.map = {
-    enter: function (o) { L.S.nodes.forEach(function (n) { if (n.k) L.planetWarm(n.k); }); L.planetWarm('s:' + L.sky.of(X.node(L.S.loc))); if (X.node(L.S.loc).t === 'world') L.planetWarm('g:' + X.node(L.S.loc).k); mp.t = 0; mp.fast = false; mp.sel = L.S.loc; mp.died = o && o.died ? 3.5 : 0; L.audio.mood = X.swarmsAt(L.S.loc).length && L.fighting() ? 'combat' : 'map'; if (o && o.died) { Sc.space.kill(); H.clear(); } H.hintK = null; if (!L.opt.seen.mapHint) H.hint('h_map'); X.save(); auto(); },
+    enter: function (o) { L.S.nodes.forEach(function (n) { if (n.k) L.planetWarm(n.k); }); L.sky.warm(X.node(L.S.loc)); mp.t = 0; mp.ws = mp.wd = null; mp.fast = false; mp.sel = L.S.loc; mp.sq = null; mp.died = o && o.died ? 3.5 : 0; L.audio.mood = X.swarmsAt(L.S.loc).length && L.fighting() ? 'combat' : 'map'; if (o && o.died) { Sc.space.kill(); H.clear(); } H.hintK = null; if (!L.opt.seen.mapHint) H.hint('h_map'); X.save(); auto(); },
     update: function (dt) { mp.t += dt; mp.died = Math.max(0, mp.died - dt); var n = X.events.length; X.step(dt * (mp.fast ? 5 : 1), { at: -1 }); X.regen(dt); if (X.events.length > n) { if (X.events[X.events.length - 1].type !== 'launch') mp.fast = false; } H.pump(); if (L.S.phase !== 'play') L.go('over'); },
     draw: draw
   };
   /* od razu podpowiada najpilniejszy cel */
-  function auto() { var i, n, b = -1, e; for (i = 0; i < L.S.nodes.length; i++) { n = L.S.nodes[i]; if (n.t === 'base' || n.id === L.S.loc) continue; if (X.swarmsAt(n.id).length) { mp.sel = n.id; return; } e = X.eta(n); if (e >= 0 && (b < 0 || e < b)) { b = e; mp.sel = n.id; } } }
+  function auto() { var i, n, b = -1, e; if (L.S.loc === X.VOID && X.swarmsAt(X.VOID).length) return; /* walka w pustce: mapa pokazuje ja i droge do kokpitu */ for (i = 0; i < L.S.nodes.length; i++) { n = L.S.nodes[i]; if (n.t === 'base' || n.id === L.S.loc) continue; if (X.swarmsAt(n.id).length) { mp.sel = n.id; return; } e = X.eta(n); if (e >= 0 && (b < 0 || e < b)) { b = e; mp.sel = n.id; } } }
+  /* wybrana eskadra w locie udaje wezel (sim.meetOf); gdy doleci, zaznaczenie przechodzi na jej cel */
+  function squad() { var s; if (!mp.sq) return null; s = X.swarm(mp.sq.sid); if (!s || s.at !== -1) { mp.sq = null; if (s && s.at >= 0) mp.sel = s.at; return null; } return X.meetOf(s, mp.sq); }
   function dash(a, b, col, al) { var c = L.ctx, i, n = 14, t = (mp.t * 0.6) % 1; c.fillStyle = col; c.globalAlpha = al; for (i = 0; i < n; i++) { var q = (i + t) / n; c.fillRect(a[0] + (b[0] - a[0]) * q - 1, a[1] + (b[1] - a[1]) * q - 1, 2 * V.u, 2 * V.u); } c.globalAlpha = 1; }
   function draw() {
     var c = L.ctx, u = V.u, S = L.S, W = V.W, Ht = V.H, po = V.portrait, pw = po ? W : 158 * u + V.sr, ph = po ? 190 * u + V.sb : Ht, mw = po ? W : W - pw, mh = po ? Ht - ph : Ht, i, j, n, p, q, s;
@@ -3483,11 +4032,14 @@ window.L = { VERSION: '27.1.1-719b9d', scenes: {} };
     face(1.2 + mp.t * 0.002, 0.25); L.drawSky(0, 'pustka', 0.45); L.add(); L.glow(mp.cx, mp.cy, 60 * mp.k, '#3f8cff', 0.5, true); L.glow(mp.cx, mp.cy, 13 * mp.k * (1 + 0.04 * Math.sin(mp.t * 2)), '#8fc4ff', 1, false); L.norm();
     c.strokeStyle = 'rgba(160,175,225,0.28)'; c.lineWidth = Math.max(1, u * 0.8);
     for (i = 0; i < S.nodes.length; i++) { n = S.nodes[i]; if (n.t === 'base' && i && S.nodes[i - 1].t === 'base') continue; c.save(); c.translate(mp.cx, mp.cy); c.scale(1, mp.tilt); c.beginPath(); c.arc(0, 0, n.r * mp.k, 0, L.TAU); c.restore(); if (n.t === 'base') c.strokeStyle = 'rgba(255,122,74,0.4)'; c.stroke(); }
-    var here = S.nodes[S.loc], sel = S.nodes[mp.sel] || here, hp = mpos(X.nx(here), X.ny(here)), sp = mpos(X.nx(sel), X.ny(sel)); if (sel !== here) dash(hp, sp, C.acc, 0.9); if (L.q.city && sel.t === 'world' && mp.t > 0.25) L.city.warm(sel.k, sel.lights.length); /* miasta celu beda gotowe przed przylotem */
-    for (i = 0; i < S.swarms.length; i++) { s = S.swarms[i]; if (s.at >= 0) continue; n = S.nodes[s.to]; dash(mpos(s.x, s.y), mpos(X.nx(n), X.ny(n)), C.foe, 0.5); }
+    var here = X.node(S.loc), sel = squad() || S.nodes[mp.sel] || here, hp = mpos(X.nx(here), X.ny(here)), sp = mpos(X.nx(sel), X.ny(sel)); if (sel !== here) dash(hp, sp, C.acc, 0.9); if (sel !== mp.ws) { mp.ws = sel; mp.wt = mp.t; } if ((L.glOn() ? L.glLevel() : L.q).city && sel.t === 'world' && mp.t > 0.25 && (!L.glOn() || mp.t > mp.wt + 0.6 && L.engine.turn)) L.city.warm(sel.k, sel.lights.length); if (L.glOn() && mp.t > mp.wt + 0.6 && mp.wd !== sel) { mp.wd = sel; L.sky.warm(sel); } /* miasta celu beda gotowe przed przylotem */
+    for (i = 0; i < S.swarms.length; i++) { s = S.swarms[i]; if (s.at >= 0) continue; n = S.nodes[s.to]; dash(mpos(s.x, s.y), mpos(X.nx(n), X.ny(n)), C.foe, 0.5);
+      if (s.at === -1) { p = mpos(s.x, s.y); if (U.area('q' + s.id, p[0] - 21 * u, p[1] - 21 * u, 42 * u, 42 * u, 8 * u)) { mp.sq = X.meetOf(s); L.audio.play('ui'); if (!L.opt.seen.inter) { L.opt.seen.inter = true; L.saveOpt(); H.hint(null); } } else if (L.opt.seen.mapHint && !L.opt.seen.inter) H.hint('h_inter'); } } /* tuz nad planeta wygrywa planeta */
+    if (here.t === 'void') { if (U.area('n' + X.VOID, hp[0] - 23 * u, hp[1] - 21 * u, 46 * u, 44 * u)) { mp.sel = X.VOID; mp.sq = null; L.audio.play('ui'); } q = (6 + Math.sin(mp.t * 4)) * u; c.strokeStyle = C.ink; c.lineWidth = 1.6 * u; c.beginPath(); c.arc(hp[0], hp[1], q, 0, L.TAU); c.moveTo(hp[0] - q * 1.7, hp[1]); c.lineTo(hp[0] - q * 0.6, hp[1]); c.moveTo(hp[0] + q * 0.6, hp[1]); c.lineTo(hp[0] + q * 1.7, hp[1]); c.stroke(); }
+    if (sel.t === 'void' && sel !== here) { c.strokeStyle = C.foe; c.lineWidth = 1.8 * u; c.beginPath(); c.arc(sp[0], sp[1], 13 * u, mp.t * 1.6, mp.t * 1.6 + 4.4); c.stroke(); }
     for (i = 0; i < S.nodes.length; i++) {
       n = S.nodes[i]; p = mpos(X.nx(n), X.ny(n)); var r = (n.t === 'world' ? 14 : n.t === 'base' ? 12 : 9) * u, dead = n.t === 'world' ? !X.lit(n) : n.t === 'dock' ? n.hp <= 0 : n.stage === 3;
-      if (U.area('n' + i, p[0] - 23 * u, p[1] - 21 * u, 46 * u, 44 * u)) { mp.sel = i; L.audio.play('ui'); if (!L.opt.seen.mapHint) { L.opt.seen.mapHint = true; L.saveOpt(); H.hint(null); } }
+      if (U.area('n' + i, p[0] - 23 * u, p[1] - 21 * u, 46 * u, 44 * u)) { mp.sel = i; mp.sq = null; L.audio.play('ui'); if (!L.opt.seen.mapHint) { L.opt.seen.mapHint = true; L.saveOpt(); H.hint(null); } }
       var fed = X.swarmsAt(i).length && n.t !== 'base'; if (fed) { c.globalAlpha = 0.5 + 0.4 * Math.sin(mp.t * 7); c.strokeStyle = C.red; c.lineWidth = 2.4 * u; c.beginPath(); c.arc(p[0], p[1], r + 6 * u, 0, L.TAU); c.stroke(); c.globalAlpha = 1; }
       if (n.t === 'dock') {
         if (!dead) { L.add(); L.glow(p[0], p[1], 17 * u, C.acc, 0.6, false); L.norm(); } c.globalAlpha = dead ? 0.35 : 1; c.strokeStyle = '#dfeaf3'; c.lineWidth = 2.2 * u; L.poly(p[0], p[1], 8 * u, 6, mp.t * 0.3); c.stroke();
@@ -3505,18 +4057,19 @@ window.L = { VERSION: '27.1.1-719b9d', scenes: {} };
     var fx = mw - 40 * u; if (U.button('pause', fx, V.st + 7 * u, 30 * u, 28 * u, 'II', { size: 12 }) || I.pause) L.pause(); if (U.button('fast', fx - 42 * u, V.st + 7 * u, 36 * u, 28 * u, '»', { size: 17, main: mp.fast })) mp.fast = !mp.fast;
     /* panel celu */
     var px = po ? 0 : W - pw, py = po ? Ht - ph : 0, x = px + 12 * u, w = (po ? W : pw - V.sr) - 24 * u, y = py + (po ? 18 : V.st + 20) * u; if (!po) y = V.st + 20 * u; c.fillStyle = 'rgba(7,15,26,0.88)'; c.fillRect(px, py, pw, ph); c.fillStyle = 'rgba(79,210,255,0.45)'; c.fillRect(px, py, po ? W : 1.2 * u, po ? 1.2 * u : Ht);
-    L.text(X.name(sel), x, y, 17, C.ink, 'left', 800); y += 19 * u;
-    var info, ic = C.dim, eta = X.eta(sel), at = X.swarmsAt(sel.id).length;
-    if (sel.t === 'base') { if (sel.stage === 3) info = L.t('burnt'); else if (sel.stage === 2) { info = L.t('queenHere'); ic = C.red; } else if (sel.stage === 1) { info = L.t('raidReady'); ic = C.acc; } else { info = L.t('guards') + ': ' + sel.guards.length; ic = C.foe; } }
+    L.text(X.name(sel), x, y, U.fit(X.name(sel), 17, w * 0.94), C.ink, 'left', 800); y += 19 * u;
+    var info, ic = C.dim, eta = X.eta(sel), at = X.swarmsAt(sel.id).length, sw = sel.t === 'void' ? X.swarm(sel.sid) : null;
+    if (sel.t === 'void') { if (sel === here) { info = L.t(at ? 'meetNow' : 'threatNone'); if (at) ic = C.foe; } else { info = L.t('sqTo') + ' ' + X.name(S.nodes[sw.to]) + ', ' + Math.ceil(X.left(sw)) + ' ' + L.t('sec'); ic = C.foe; } }
+    else if (sel.t === 'base') { if (sel.stage === 3) info = L.t('burnt'); else if (sel.stage === 2) { info = L.t('queenHere'); ic = C.red; } else if (sel.stage === 1) { info = L.t('raidReady'); ic = C.acc; } else { info = L.t('guards') + ': ' + sel.guards.length; ic = C.foe; } }
     else if (sel.t === 'world' ? !X.lit(sel) : sel.hp <= 0) info = L.t(sel.t === 'world' ? 'dark' : 'lost'); else if (at) { info = L.t('threatNow'); ic = C.red; } else if (eta >= 0) { info = L.t('threatEta') + ' ' + Math.ceil(eta) + ' ' + L.t('sec'); ic = C.foe; } else if (sel.dim) info = L.t('dimmed'); else if (sel.t === 'dock') { info = L.t('safeDock'); ic = C.acc; } else if (X.fixing(sel)) { info = L.t('fixingMap'); ic = C.fix; } else info = L.t('threatNone');
     var ls = L.wrap(info, w, 11, 700); for (i = 0; i < ls.length; i++) { L.text(ls[i], x, y, 11, ic, 'left', 700); y += 14 * u; } y += 3 * u;
-    if (sel.t === 'world') for (j = 0; j < sel.lights.length; j++) { var bwj = (w - (sel.lights.length - 1) * 5 * u) / sel.lights.length, bx = x + j * (bwj + 5 * u); c.fillStyle = 'rgba(255,255,255,0.14)'; c.fillRect(bx, y, bwj, 6 * u); c.fillStyle = sel.lights[j] < 40 ? C.red : C.city; c.fillRect(bx, y, bwj * sel.lights[j] / 100, 6 * u); if (sel.lights[j] > 0 && sel.lights[j] < 99.5 && Math.sin(mp.t * 6) > 0 && X.fixing(sel)) { c.fillStyle = C.fix; c.fillRect(bx + bwj * sel.lights[j] / 100 - 3 * u, y, 5 * u, 6 * u); } } else if (sel.t === 'dock') { c.fillStyle = 'rgba(255,255,255,0.14)'; c.fillRect(x, y, w, 6 * u); c.fillStyle = C.sh; c.fillRect(x, y, w * sel.hp / 100, 6 * u); } else { L.text(L.t('cocoons') + ' ' + sel.left, x, y + 3 * u, 11, C.foe, 'left', 700); }
+    if (sel.t === 'void') { if (sw) { L.text(L.t('sqN') + ' ' + sw.units.length + (sel !== here && sw.cmd !== 0 ? L.t('sqCmd') : ''), x, y + 3 * u, 11, C.foe, 'left', 700); } } else if (sel.t === 'world') for (j = 0; j < sel.lights.length; j++) { var bwj = (w - (sel.lights.length - 1) * 5 * u) / sel.lights.length, bx = x + j * (bwj + 5 * u); c.fillStyle = 'rgba(255,255,255,0.14)'; c.fillRect(bx, y, bwj, 6 * u); c.fillStyle = sel.lights[j] < 40 ? C.red : C.city; c.fillRect(bx, y, bwj * sel.lights[j] / 100, 6 * u); if (sel.lights[j] > 0 && sel.lights[j] < 99.5 && Math.sin(mp.t * 6) > 0 && X.fixing(sel)) { c.fillStyle = C.fix; c.fillRect(bx + bwj * sel.lights[j] / 100 - 3 * u, y, 5 * u, 6 * u); } } else if (sel.t === 'dock') { c.fillStyle = 'rgba(255,255,255,0.14)'; c.fillRect(x, y, w, 6 * u); c.fillStyle = C.sh; c.fillRect(x, y, w * sel.hp / 100, 6 * u); } else { L.text(L.t('cocoons') + ' ' + sel.left, x, y + 3 * u, 11, C.foe, 'left', 700); }
     y += 15 * u; var by = Ht - V.sb - 12 * u, bh = 40 * u, cj = X.canJump(sel), k = X.cost(sel);
     if (sel !== here && cj) { L.text(L.t('cost') + ': ' + (cj === 2 ? '–' : k) + ' / ' + Math.floor(S.oil), x, y, 11, k > S.oil ? C.red : C.acc, 'left', 700); } else if (sel !== here && (sel.t !== 'base' || sel.stage < 3) && (sel.t !== 'dock' || sel.hp > 0)) L.text(L.t('noOil') + ' (' + k + ')', x, y, 11, C.red, 'left', 700);
     /* stan statku */
     var yy = y + 15 * u, half = po ? w / 3 - 6 * u : w, dy = po ? 0 : 17 * u; mini(x, yy, half, L.t('oil'), S.oil / X.max('oil'), C.en); mini(x + (po ? half + 9 * u : 0), yy + dy, half, L.t('shield'), S.shield / X.max('shield'), C.sh); mini(x + (po ? 2 * (half + 9 * u) : 0), yy + 2 * dy, half, L.t('hull'), S.hull / X.max('hull'), C.ink);
     var fight = Sc.space.alive() && L.fighting(), bw = po ? w : w, b2 = (w - 7 * u) / 2;
-    if (sel !== here) { if (U.button('jump', x, by - bh, sel.t === 'world' && X.lit(sel) ? w * 0.58 : bw, bh, L.t(cj === 2 ? 'drift' : 'jump'), { main: true, size: 16, off: !cj, pulse: true })) goJump(sel, fight); if (sel.t === 'world' && X.lit(sel)) { if (U.button('dim', x + w * 0.58 + 6 * u, by - bh, w * 0.42 - 6 * u, bh, L.t(sel.dim ? 'litB' : 'dimB'), { size: 11 })) X.dim(sel, !sel.dim); } if (I.back) mp.sel = S.loc; }
+    if (sel !== here) { if (U.button('jump', x, by - bh, sel.t === 'world' && X.lit(sel) ? w * 0.58 : bw, bh, L.t(sel.t === 'void' ? 'inter' : cj === 2 ? 'drift' : 'jump'), { main: true, size: sel.t === 'void' ? 14 : 16, off: !cj, pulse: true })) goJump(sel, fight); if (sel.t === 'world' && X.lit(sel)) { if (U.button('dim', x + w * 0.58 + 6 * u, by - bh, w * 0.42 - 6 * u, bh, L.t(sel.dim ? 'litB' : 'dimB'), { size: 11 })) X.dim(sel, !sel.dim); } if (I.back) { mp.sel = S.loc; mp.sq = null; } }
     else {
       var act = sel.t === 'base' && sel.stage === 1 && !fight ? 'raid' : sel.t === 'dock' && sel.hp > 0 && !fight && !at ? 'dock' : null, wd = sel.t === 'world' && X.lit(sel);
       if (U.button('cock', x, by - bh, act || wd ? b2 : w, bh, L.t('cockpit'), { main: !act, size: act || wd ? 11.5 : 15 }) || I.map && mp.t > 0.2) { if (Sc.space.alive()) L.go('space', { keep: true }); else L.go('space', {}); }
@@ -3526,18 +4079,18 @@ window.L = { VERSION: '27.1.1-719b9d', scenes: {} };
     if (mp.died > 0) { c.save(); c.translate(mp.cx - W / 2, 0); L.text(L.t('respawn'), W / 2, mp.cy + 52 * u, 15, C.red, 'center', 700, Math.min(1, mp.died)); c.restore(); }
   }
   function mini(x, y, w, lab, q, col) { var c = L.ctx, u = V.u; L.text(lab, x, y, 9, C.dim, 'left', 700); c.fillStyle = 'rgba(255,255,255,0.14)'; c.fillRect(x, y + 6 * u, w, 4 * u); c.fillStyle = q < 0.28 ? C.red : col; c.fillRect(x, y + 6 * u, w * L.clamp(q, 0, 1), 4 * u); }
-  function goJump(n, fight) { if (!L.opt.seen.mapHint) { L.opt.seen.mapHint = true; L.saveOpt(); } if (fight) { L.go('space', { keep: true }); Sc.space.jumpTo(n.id); } else L.go('jump', { to: n.id }); }
+  function goJump(n, fight) { if (!L.opt.seen.mapHint) { L.opt.seen.mapHint = true; L.saveOpt(); } if (fight) { L.go('space', { keep: true }); Sc.space.jumpTo(n.id, n.sid); } else L.go('jump', { to: n.id, sid: n.sid }); }
 
   /* ---------- skok przez tunel ---------- */
   var ju = {};
   Sc.jump = {
-    enter: function (o) { var n = X.node(o.to), m = X.canJump(n), c = X.cost(n), d = X.dist(X.node(L.S.loc), n); ju = { to: n, t: 0, dur: (3.4 + d * 0.012) * (m === 2 ? 2.2 : 1) * (L.S.sys[2] < 50 ? 1.3 : 1), x: 0, y: 0, rx: 0, ry: 0, ok: 0, cost: c, ph: Math.random() * 9, rings: [] }; L.S.oil = Math.max(0, L.S.oil - c); Sc.space.kill(); H.clear(); L.audio.play('jump'); L.audio.mood = 'combat'; I.flight = true; for (var i = 0; i < 70; i++) ju.rings.push([Math.random() * L.TAU, Math.random(), 0.5 + Math.random()]); },
+    enter: function (o) { var sw = o.to === X.VOID ? X.swarm(o.sid) : null, n = sw ? X.meetOf(sw) : o.to === X.VOID ? X.node(0) : X.node(o.to), m = X.canJump(n), c = X.cost(n), d = X.dist(X.node(L.S.loc), n); ju = { to: n, t: 0, dur: (3.4 + d * 0.012) * (m === 2 ? 2.2 : 1) * (L.S.sys[2] < 50 ? 1.3 : 1), x: 0, y: 0, rx: 0, ry: 0, ok: 0, cost: c, ph: Math.random() * 9, rings: [] }; L.S.oil = Math.max(0, L.S.oil - c); if (L.engine.on) L.sky.warm(n); Sc.space.kill(); H.clear(); L.audio.play('jump'); L.audio.mood = 'combat'; I.flight = true; for (var i = 0; i < 70; i++) ju.rings.push([Math.random() * L.TAU, Math.random(), 0.5 + Math.random()]); },
     leave: function () { I.flight = false; }, resume: function () { I.flight = true; },
     update: function (dt) {
       var q = ju.t / ju.dur, a = 0.16 + 0.42 * q, w = ju.ph + ju.t; I.flight = true; ju.t += dt; ju.x = L.clamp(ju.x + I.x * 1.9 * dt, -1, 1); ju.y = L.clamp(ju.y + I.y * 1.9 * dt, -1, 1); ju.rx = Math.sin(w * 1.25) * a + Math.sin(w * 2.1) * a * 0.3; ju.ry = Math.cos(w * 0.95) * a * 0.75; ju.in = Math.sqrt(Math.pow(ju.x - ju.rx, 2) + Math.pow(ju.y - ju.ry, 2)) < 0.26; if (ju.in) ju.ok += dt;
       if (L.q.hp && ju.to.k) L.planetHQ((ju.to.t === 'world' ? 'g:' : '') + ju.to.k, 9); /* planeta celu liczy sie w trakcie skoku */
       X.step(dt, { at: -1 }); H.pump(); if (L.S.phase !== 'play') { L.go('over'); return; }
-      if (ju.t >= ju.dur) { var ac = ju.ok / ju.dur; L.S.loc = ju.to.id; L.S.oil = Math.min(X.max('oil'), L.S.oil + Math.round(ju.cost * 0.4 * ac)); L.audio.play('arrive'); L.go('space', { arrive: true, ambush: ac > 0.7 }); }
+      if (ju.t >= ju.dur) { var ac = ju.ok / ju.dur; if (ju.to.t === 'void') { if (!X.meet(ju.to.sid)) H.msg(L.t('e_late'), C.foe, 5); } else { L.S.loc = ju.to.id; L.S.meet = null; } L.S.oil = Math.min(X.max('oil'), L.S.oil + Math.round(ju.cost * 0.4 * ac)); L.audio.play('arrive'); L.go('space', { arrive: true, ambush: ac > 0.7 }); }
     },
     draw: function () {
       var c = L.ctx, u = V.u, i, r, q = Math.min(1, ju.t / ju.dur), R = Math.min(V.W, V.H) * 0.42, cx = V.W / 2, cy = V.H / 2, D = Math.max(V.W, V.H) * 0.75, ox = -ju.x * R * 0.3, oy = -ju.y * R * 0.3;
@@ -3567,11 +4120,15 @@ window.L = { VERSION: '27.1.1-719b9d', scenes: {} };
     function pc(v) { return Math.round(v * 100) + '%'; }
     rows.push(['lang', L.t('lang') + ': ' + (O.lang === 'pl' ? 'Polski' : 'English'), function () { O.lang = O.lang === 'pl' ? 'en' : 'pl'; }]);
     rows.push(['qual', L.t('quality') + ': ' + L.t(O.quality < 0 ? 'q_1' : 'q' + O.quality), function () { O.quality = O.quality >= 3 ? -1 : O.quality + 1; L.store.del('autoq'); L.setQuality(L.guessQuality()); }]);
+    if (L.engine.can()) rows.push(['eng', L.t('engine') + ': ' + L.t('e_' + O.engine) + (O.engine === 'auto' ? ' (' + (L.engine.on ? 'WebGL' : 'Canvas') + ')' : O.engine === 'webgl' && !L.engine.on ? ' \u2715' : ''), function () { L.engine.set(O.engine === 'auto' ? 'webgl' : O.engine === 'webgl' ? 'canvas' : 'auto'); }]);
     rows.push(['mus', L.t('music') + ': ' + pc(O.music), function () { O.music = O.music >= 0.99 ? 0 : Math.round((O.music + 0.2) * 10) / 10; L.audio.vol(); }]);
     rows.push(['sfx', L.t('sfx') + ': ' + pc(O.sfx), function () { O.sfx = O.sfx >= 0.99 ? 0 : O.sfx === 0.9 ? 1 : Math.round((O.sfx + 0.2) * 10) / 10; L.audio.vol(); }]);
     rows.push(['inv', L.t('invert') + ': ' + L.t(O.invert ? 'on' : 'off'), function () { O.invert = !O.invert; }]);
     rows.push(['ass', L.t('assist') + ': ' + L.t(O.assist ? 'on' : 'off'), function () { O.assist = !O.assist; }]);
     rows.push(['mse', L.t('mouse') + ': ' + L.t(O.mouse ? 'on' : 'off'), function () { O.mouse = !O.mouse; }]);
+    rows.push(['tv', L.t('tv') + ': ' + L.t(O.tv ? 'on' : 'off'), function () { O.tv = !O.tv; L.tv.sync(); }]);
+    if (I.full.can()) rows.push(['full', full(), I.full.toggle]);
+    h = Math.min(h, (V.H - V.sb - y) / Math.ceil((rows.length + 1) / cols) - 8 * u);
     for (i = 0; i < rows.length; i++) if (U.button(rows[i][0], x0 + (i % cols) * (cw + 10 * u), y + Math.floor(i / cols) * (h + 8 * u), cw, h, rows[i][1], { size: 12.5 })) { rows[i][2](); L.saveOpt(); }
     i = rows.length; if (U.button('back', x0 + (i % cols) * (cw + 10 * u), y + Math.floor(i / cols) * (h + 8 * u), cw, h, L.t('back'), { main: true }) || I.back) leaveSub();
   } };
@@ -3584,7 +4141,8 @@ window.L = { VERSION: '27.1.1-719b9d', scenes: {} };
     y = V.H - V.sb - 46 * u; if (U.button('back', V.W / 2 - w / 2, y, 120 * u, 36 * u, L.t('back'), { main: hp.page === pages - 1 }) || I.back) leaveSub(); if (pages > 1 && U.button('more', V.W / 2 + w / 2 - 120 * u, y, 120 * u, 36 * u, (hp.page + 1) + ' / ' + pages + '  ›', { main: hp.page < pages - 1 })) hp.page = (hp.page + 1) % pages;
   } };
   L.drawPause = function () { var u = V.u, cx = V.W / 2, y = V.H / 2 - 92 * u, w = 190 * u, h = 38 * u; L.ctx.fillStyle = 'rgba(5,6,15,0.78)'; L.ctx.fillRect(0, 0, V.W, V.H); L.spaced(L.t('paused'), cx, y, 22, C.acc, 4, 800); y += 24 * u;
-    if (U.button('res', cx - w / 2, y, w, h, L.t('resume'), { main: true, size: 15 }) || I.back) L.unpause(); if (U.button('pset', cx - w / 2, y + 46 * u, w, h, L.t('settings'))) { L.unpause(true); L.go('settings', { back: 'pause' }); } if (U.button('phelp', cx - w / 2, y + 92 * u, w, h, L.t('help'))) { L.unpause(true); L.go('help', { back: 'pause' }); } if (U.button('pquit', cx - w / 2, y + 138 * u, w, h, L.t('quit'))) { X.save(); L.unpause(true); Sc.space.kill(); L.go('title'); } U.update(cx - w / 2, Math.min(y + 186 * u, V.H - V.sb - 30 * u), w); };
+    if (U.button('res', cx - w / 2, y, w, h, L.t('resume'), { main: true, size: 15 }) || I.back) L.unpause(); var fs = I.full.can(), hw = w / 2 - 4 * u; if (fs && U.button('full', cx - w / 2, y + 92 * u, w, h, full())) I.full.toggle(); /* z pelnym ekranem ustawienia i pomoc dziela rzad */
+    if (U.button('pset', cx - w / 2, y + 46 * u, fs ? hw : w, h, L.t('settings'))) { L.unpause(true); L.go('settings', { back: 'pause' }); } if (U.button('phelp', fs ? cx + 4 * u : cx - w / 2, y + (fs ? 46 : 92) * u, fs ? hw : w, h, L.t('help'))) { L.unpause(true); L.go('help', { back: 'pause' }); } if (U.button('pquit', cx - w / 2, y + 138 * u, w, h, L.t('quit'))) { X.save(); L.unpause(true); Sc.space.kill(); L.go('title'); } U.update(cx - w / 2, Math.min(y + 186 * u, V.H - V.sb - 30 * u), w); };
 })(window.L);
 
 /* Fabula miedzy misjami.
@@ -3747,10 +4305,756 @@ window.L = { VERSION: '27.1.1-719b9d', scenes: {} };
   Sc.rift.state = function () { return f; };
 })(window.L);
 
+/* Ekran "O pierwowzorze": historia gry, z ktorej wzial sie Kordon, i to, co u nas jest inne.
+   Obrazy sa prawdziwe: zrzut od wlasciciela projektu (img/oryginal-1.jpg) i filmy z tamtej gry w odtwarzaczu YouTube, ktory sam je podaje; w grze nie ma ich kopii.
+   Nowy zrzut: plik do game/img, wpis { img: 'plik.jpg', cap: 'klucz' } w PAGES; build.js sam dolaczy go do wydania. */
+(function (L) {
+  'use strict';
+  var V = L.view, C = L.col, U = L.ui, I = L.inp, sin = Math.sin, cos = Math.cos, RA = 0.62, PG = 4;
+  var PAGES = [{ img: 'oryginal-1.jpg', cap: 'abC0' }, { vid: 'Ua1rjNbe6OE', cap: 'abC1' }, { vid: 'jk4m21R3W50', cap: 'abC2' }, { cap: 'abC3' }];
+  var LINKS = [['abFilm', 'https://www.youtube.com/watch?v=Ua1rjNbe6OE'], ['abShots', 'https://spectrumcomputing.co.uk/entry/4828/ZX-Spectrum/Star_Raiders_II']];
+  var ab = { page: 0, t: 0, back: 'title' }, A = [], FR = null, IM = {}, m = { b: {} };
+
+  /* prawdziwe <a> nad przyciskiem: przegladarka otwiera karte tylko z prawdziwego dotkniecia */
+  function at(s, x, y, w, h) { s.display = 'block'; s.left = x + 'px'; s.top = y + 'px'; s.width = w + 'px'; s.height = h + 'px'; }
+  function can() { return !!(document.body && document.body.appendChild); }
+  function link(n, x, y, w, h, url, name) { var a = A[n]; if (!a) { if (!can()) return; a = A[n] = document.createElement('a'); a.href = url; a.target = '_blank'; a.rel = 'noopener noreferrer'; a.style.cssText = 'position:absolute;z-index:5;display:block'; document.body.appendChild(a); } if (a.nm !== name) { a.nm = name; a.setAttribute('aria-label', name); } at(a.style, x, y, w, h); }
+  /* odtwarzacz powstaje dopiero na swojej stronie i znika razem z nia, wiec bez wejscia tutaj gra nie laczy sie z YouTube. Stare Safari nie umie go pokazac: zostaje odnosnik */
+  function film() { return can() && typeof window.fetch === 'function' && navigator.onLine !== false && !L.noNet; }
+  function frame(id, x, y, w, h) {
+    if (FR && FR.vid !== id) unframe(); if (!FR) { FR = document.createElement('iframe'); FR.vid = id; FR.setAttribute('referrerpolicy', 'strict-origin-when-cross-origin'); FR.setAttribute('allow', 'encrypted-media; fullscreen; picture-in-picture'); FR.setAttribute('allowfullscreen', ''); FR.title = L.t(PAGES[ab.page].cap); FR.style.cssText = 'position:absolute;z-index:5;border:0;background:#000'; FR.src = 'https://www.youtube-nocookie.com/embed/' + id + '?rel=0&playsinline=1'; document.body.appendChild(FR); window.addEventListener('blur', quiet, false); }
+    at(FR.style, x, y, w, h);
+  }
+  function quiet() { if (FR && document.activeElement === FR) L.audio.pause(true); } /* ktos wlaczyl film: muzyka gry milknie */
+  function unframe() { if (!FR) return; window.removeEventListener('blur', quiet, false); FR.src = 'about:blank'; document.body.removeChild(FR); FR = null; L.audio.pause(false); }
+  function shot(f) { var g = IM[f]; if (!g && typeof Image !== 'undefined') { g = IM[f] = new Image(); g.src = 'img/' + f; } return g && g.width > 0 && g.complete !== false ? g : null; }
+
+  L.scenes.about = {
+    enter: function (o) { ab.page = 0; ab.t = 0; ab.back = o.back || 'title'; }, leave: function () { unframe(); A.forEach(function (a) { if (a) a.style.display = 'none'; }); IM = {}; }, update: function (dt) { ab.t += dt; },
+    strona: function (k) { unframe(); ab.page = k % PG; ab.t = 0; },
+    draw: function () {
+      var u = V.u, c = L.ctx, po = V.portrait, k = ab.page, P = PAGES[k], x0 = V.sl + (po ? 18 : 22) * u, x1 = V.W - V.sr - (po ? 18 : 22) * u, y = V.st + 24 * u, full = x1 - x0, bh = 34 * u, yb = V.H - V.sb - bh - 10 * u, pw, ph, px, tx, tw, ty, i, g, ls, size = 12.5, lh, room, bw;
+      L.basisFrom(L.cam, sin(2.1), 0, cos(2.1), 0); L.drawSky(0, 'pustka', 0.35); L.spaced(L.t('abT' + k), V.W / 2, y, 17, C.acc, 2, 800); y += 20 * u;
+      if (po) { pw = Math.min(full, (yb - y) * 0.42 / RA); ph = pw * RA; px = V.W / 2 - pw / 2; tx = x0; tw = full; ty = y + ph + 30 * u; }
+      else { pw = Math.min(full * 0.48, (yb - y - 30 * u) / RA); ph = pw * RA; px = x1 - pw; tx = x0; tw = full - pw - 20 * u; ty = y + 8 * u; }
+      c.globalAlpha = 1; c.fillStyle = k === 3 ? '#070b18' : '#000'; c.fillRect(px, y, pw, ph); c.strokeStyle = C.line; c.lineWidth = Math.max(1, u); L.rr(px, y, pw, ph, 0); c.stroke();
+      if (P.img) { g = shot(P.img); if (g) { lh = Math.min(pw / g.width, ph / g.height); c.drawImage(g, px + (pw - g.width * lh) / 2, y + (ph - g.height * lh) / 2, g.width * lh, g.height * lh); } }
+      else if (P.vid) { if (film()) { if (ab.t > 0.2) frame(P.vid, px, y, pw, ph); } else { ls = L.wrap(L.t('abNet'), pw - 30 * u, 12, 600); for (i = 0; i < ls.length; i++) L.text(ls[i], px + pw / 2, y + ph / 2 + (i - (ls.length - 1) / 2) * 16 * u, 12, C.dim, 'center', 600); } }
+      else hetman(px, y, pw, ph);
+      L.text(L.t(P.cap), px + pw / 2, y + ph + 11 * u, U.fit(L.t(P.cap), 9, pw), C.dim, 'center', 600);
+      room = yb - ty - 6 * u; i = [k, tw, room, L.opt.lang].join(); size = ab.key === i ? ab.size : po ? 15 : 17; for (;;) { ls = L.wrap(L.t('ab' + k), tw, size, 600); lh = size * 1.27 * u; if (ls.length * lh <= room || size < 8) break; size -= 0.5; } ab.key = i; ab.size = size; /* najwiekszy druk, jaki sie miesci; liczony raz na strone i okno */ for (i = 0; i < ls.length; i++) L.text(ls[i], tx, ty + lh * (i + 0.4), size, C.ink, 'left', 600);
+      bw = (full - 3 * 8 * u) / 4; if (U.button('back', x0, yb, bw, bh, L.t('back'), { size: 11.5 }) || I.back) L.go(ab.back);
+      for (i = 0; i < 2; i++) { if (U.button('lk' + i, x0 + (i + 1) * (bw + 8 * u), yb, bw, bh, L.t(LINKS[i][0] + (po ? 'P' : '')), { size: 11.5 })) window.open(LINKS[i][1], '_blank'); /* klawisze i pad; palec i mysz trafiaja w <a> */ link(i, x0 + (i + 1) * (bw + 8 * u), yb, bw, bh, LINKS[i][1], L.t(LINKS[i][0])); }
+      if (U.button('more', x0 + 3 * (bw + 8 * u), yb, bw, bh, (k + 1) + ' / ' + PG + '  ›', { main: true, size: 11.5 })) L.scenes.about.strona(k + 1);
+    }
+  };
+  /* ostatnia strona: nasz Hetman obok tekstu o roznicach */
+  function hetman(x, y, w, h) {
+    var f = V.f, cx = V.cx, cy = V.cy, lc; V.cx = x + w / 2; V.cy = y + h / 2; V.f = h * 1.9;
+    L.add(); L.glow(V.cx, V.cy, h * 0.62, '#7a4aff', 0.5, true); L.norm(); L.basisFrom(L.cam, 0, 0, 1, 0); L.cam.x = L.cam.y = L.cam.z = 0; L.basisFrom(m.b, sin(ab.t * 0.35 + 0.6), 0.12, cos(ab.t * 0.35 + 0.6), 0.1); lc = L.lightCam({ x: -0.55, y: 0.62, z: -0.56 }); L.drawModel(L.models.hetman, 0, 0, 300, m.b, 52, 0.5 + 0.5 * sin(ab.t * 0.9), 0, 1, { x: lc.x, y: lc.y, z: lc.z }); V.f = f; V.cx = cx; V.cy = cy;
+  }
+})(window.L);
+
+/* Drugi sposob rysowania: WebGL. Canvas zostaje wzorcem i zapasem.
+   L.engine wybiera, kto rysuje dana klatke. L.G istnieje tylko wtedy, gdy rysuje WebGL.
+   Kontekst "ctx" z tego pliku ma te same polecenia co canvas 2D, wiec sceny i przyrzady nie wiedza, kto rysuje.
+   Cala klatka zbiera sie w jednej tablicy wierzcholkow i na koncu idzie do karty jednym przeslaniem.
+   Ciezkie rzeczy (niebo, grunt, statki, miasta) leza na stale w pamieci karty: glfx.js. */
+(function (L) {
+  'use strict';
+  var SLOW = 24, HEAVY = 15, FIT = 25; /* progi: procesor w ms; karta: ms razy milion pikseli. Zmierzone: iPad 4 14 i 11 ms (2,6 mln pikseli: z wygladzaniem 23 klatki, bez niego 40), iPhone 6 9 i 11 ms (1 mln: 60 klatek z wygladzaniem) */
+  var V = L.view, gl = null, cv = null, cv2 = null, ctx2 = null, G = null, TAU = Math.PI * 2;
+
+  /* ---------- wybor silnika: jedyne miejsce w kodzie ----------
+     umie / nie: jawna lista ekranow. Ekran spoza obu list to blad w tescie, a w grze rysuje go Canvas. */
+  var E = L.engine = { now: 'canvas', on: false, was: false, G: null, lost: 0, why: '', aa: null /* true i false wymuszaja */, den: 0, gen: true /* teren i niebo liczy karta */, bump: true /* wypuklosci; wylaczone = obraz taki jak na Canvas */, umie: { space: 1 }, nie: { title: 1, brief: 1, map: 1, jump: 1, dock: 1, settings: 1, help: 1, surface: 1, over: 1, rift: 1, about: 1 } };
+  E.canvas = function () { return E.now === 'webgl' ? cv : cv2; };
+  /* ?gl=0 i ?gl=1 w adresie wymuszaja silnik, do porownan i diagnozy */
+  E.want = function () { var m = /[?&]gl=([01])/.exec(window.location && location.search || ''); return m ? m[1] === '1' ? 'webgl' : 'canvas' : L.opt.engine; }; /* auto, webgl albo canvas */
+  E.can = function () { return !!window.WebGLRenderingContext; };
+  /* szybkosc procesora w ms: te same mnozenia, ktore robi klatka. Liczona tylko wtedy, gdy WebGL jest i gracz zostawil wybor grze */
+  E.bench = function () { var a = new Float32Array(1024), best = 1e9, k, i, t, x = 0.5, y = 0.25, z = 1; for (k = 0; k < 4; k++) { t = new Date().getTime(); for (i = 0; i < 400000; i++) { x = x * 0.999 + y * 0.001; y = y * 0.998 - x * 0.002 + 0.001; z = z * 0.5 + x * y; a[i & 1023] = z; } best = Math.min(best, new Date().getTime() - t); } E.sum = a[7]; return best; };
+  E.fast = function () { var c; if (!E.can()) return false; c = L.store.get('cpu'); if (typeof c !== 'number') L.store.set('cpu', c = E.bench()); return c < SLOW; };
+  E.init = function (canvas2d, c2) { var w = E.want(); cv2 = canvas2d; ctx2 = c2; if (w === 'webgl' || w === 'auto' && E.fast()) E.on = start(); };
+  /* zmiana w ustawieniach dziala od nastepnej klatki */
+  E.set = function (v) { var w; L.opt.engine = v; w = E.want(); w = w === 'webgl' || w === 'auto' && E.fast(); if (w && !E.on && E.lost < 3) { E.why = ''; if (G && gl && !gl.isContextLost()) { E.on = true; resize(); } else E.on = start(); } else if (!w) E.on = false; };
+  /* karta: 6 warstw na obrazie 1024 x 1024, ms. Wolna karta rysuje bez sprzetowego wygladzania krawedzi, bo na iPadzie 4 zabiera ono prawie polowe klatki; przy gestym ekranie prawie tego nie widac */
+  function probe() { var i, k, t = 0, m = 1e9, p = new Uint8Array(4); cv.width = cv.height = 1024; for (k = 0; k < 3; k++) { t = new Date().getTime(); G.open(); for (i = 0; i < 6; i++) if (room(4, 6, AT)) raw(0, 0, 1024, 1024, 0, 0, 0.5, 0.5, 0x01010101); G.flush(); gl.readPixels(0, 0, 1, 1, gl.RGBA, gl.UNSIGNED_BYTE, p); t = new Date().getTime() - t; if (k) m = Math.min(m, t); } return m; } /* pierwszy raz rozgrzewa */
+  function smoothing() { var k; if (E.aa !== null) return E.aa; k = E.card === undefined ? L.store.get('karta') : E.card; return typeof k !== 'number' || k * L.pixels(L.opt.quality >= 0 ? L.opt.quality : 3) / 1e6 < HEAVY; }
+  /* gestosc obrazu na start: najwieksza, ktora karta zdazy narysowac. iPad 4 dostaje 1,5 zamiast 2, iPhone 6 pelne 2 */
+  function fit() { var a = [2, 1.5, 1.25], i, m = (window.innerWidth || 480) * (window.innerHeight || 320) / 1e6; for (i = 0; i < 3; i++) if (E.card * Math.min(2.6, m * a[i] * a[i]) < FIT) return a[i]; return 1; }
+  function again() { var x = gl.getExtension('WEBGL_lose_context'); if (cv.parentNode) cv.parentNode.removeChild(cv); cv = null; G = null; if (x) x.loseContext(); gl = null; E.was = null; return start(); } /* inne wygladzanie wymaga nowego kontekstu */
+  /* plynnosc pilnowana w trakcie gry: najpierw spada gestosc obrazu, detale zostaja. Gdy to nic nie daje (np. tryb oszczedzania baterii sam ogranicza obraz do 30 klatek), wraca */
+  var TOO = 27; /* ms: ponizej 37 klatek. Rowne 40, gdy co druga klatka czeka na karte, zmierzylem na iPadzie 4 takze przy gestosci 1, wiec zmniejszanie obrazu nic tam nie da */
+  var tc = 0, ta = 0, tl = 0, was = 0, old = 0, lock = false;
+  E.tune = function (ms) { var k; /* w czasie przygotowywania tekstur nie mierzymy: to chwilowe */
+    if (lock || L.opt.quality >= 0 || ms > 250 || G && G.waiting || L.planetBusy() || (k = L.city.state()) && k.fade < 1) { tc = ta = 0; return; } ta += ms; if (++tc < 60) return; ms = ta / tc; tc = ta = 0;
+    if (was < 0) { was = -was; return; } if (was) { if (ms > was * 0.9) { lock = true; E.den = old; L.resize(); } else L.store.set('gest', E.den); was = 0; return; }
+    if (ms < TOO) { tl = 0; return; } if (++tl < 2 || V.s <= 1) return; tl = 0; was = -ms; old = E.den; E.den = V.s > 1.55 ? 1.5 : V.s > 1.3 ? 1.25 : 1; L.resize();
+  };
+  function start() {
+    var aa = smoothing(), k, o = { alpha: false, depth: true, stencil: false, antialias: aa, premultipliedAlpha: true, preserveDrawingBuffer: false, powerPreference: 'high-performance' };
+    try {
+      if (!cv) {
+        cv = document.createElement('canvas'); cv.style.pointerEvents = 'none'; cv.style.visibility = 'hidden';
+        cv.addEventListener('webglcontextlost', function (e) { if (this !== cv) return; e.preventDefault(); E.on = false; E.lost++; E.why = 'utrata kontekstu'; }, false); /* juz nastepna klatke rysuje Canvas */
+        cv.addEventListener('webglcontextrestored', function () { if (this === cv && E.lost < 3) E.on = start(); }, false); /* po trzech utratach Canvas zostaje do konca sesji */
+        if (cv2.parentNode) cv2.parentNode.insertBefore(cv, cv2.nextSibling);
+      }
+      gl = cv.getContext('webgl', o) || cv.getContext('experimental-webgl', o); if (!gl) { E.why = 'brak WebGL'; return false; }
+      if (gl.getParameter(gl.MAX_TEXTURE_SIZE) < 2048) { E.why = 'za male tekstury'; return false; }
+      build(); if (E.card === undefined) { k = L.store.get('karta'); if (typeof k !== 'number') L.store.set('karta', k = probe()); E.card = k; } E.smooth = aa; if (smoothing() !== aa) return again();
+      if (!E.den) E.den = L.store.get('gest') || fit(); resize(); return true;
+    } catch (e) { E.why = String(e && e.message || e); G = null; return false; }
+  }
+  var odd = false, beat = 0; function prep() { var g = G.gen; odd = !odd; return odd || !g ? G.step() || !!g && g.step() : g.step() || G.step(); } /* na zmiane modele i tekstury, po jednym kawalku na klatke */
+  /* ekran wczytywania: kilka krokow na klatke; zwraca, ile juz jest gotowe (0..1) */
+  E.prepare = function () {
+    var n = L.sim.node(L.S.loc), w = n.t === 'world', t = new Date().getTime(), i, a, b = true, c = false, k = 0, d; L.sky.warm(n); L.planetHQ(L.skyKey(L.sky.of(n)), 0); if (w) L.planetHQ('g:' + n.k, 0); /* to, na co czekamy, ma pierwszenstwo */
+    for (i = 0; i < 40 && new Date().getTime() - t < 30; i++) { a = warmText() || warmFx() || G.step(); if (b) { b = k++ < 2 && !!G.gen && G.gen.step(); } if (w && L.q.city && !c) c = L.city.warm(n.k, n.lights.length); if (!a && !b && (c || !w || !L.q.city)) break; }
+    d = L.city.state(); return (a ? 0.19 * G.left() : 0.2) + (!w || !L.q.city || c ? 0.3 : d ? 0.3 * Math.min(0.99, d.g.reduce(function (s, g) { return s + g.s; }, 0) / (n.lights.length * L.city.STEPS)) : 0) + 0.4 * L.planetPart(L.skyKey(L.sky.of(n))) * (w ? L.planetPart('g:' + n.k) : 1) + (!E.bump || !G.gen || !G.gen.can('S', 'pustka') || G.plate ? 0.1 : 0) + 1e-9;
+  };
+  /* wolane co klatke przed rysowaniem; scena, ktorej WebGL nie umie, idzie na Canvas */
+  E.pick = function (scene) {
+    if (E.was !== E.on) { E.was = E.on; L.city.drop(); L.planetDrop('g:'); L.planetDrop('S:'); } /* zmiana silnika: duze obrazy leza albo na plotnach, albo na karcie */
+    beat = (beat + 1) % 4; E.turn = !E.on || E.card <= 7 || beat === 2; /* kiedy mapie wolno liczyc miasta */ if (E.on && G.step && (E.now === 'webgl' || E.card <= 7 || !beat)) try { /* na wolnej karcie ekrany Canvas przygotowuja walke co czwarta klatke */
+       if (G.full && !G.live) fresh(); G.waiting = (scene !== 'jump' || E.card <= 3) && (L.q === L.glLevel() && (warmText() || warmFx()) || prep()); } catch (e) { fail(e); }
+    var w = E.on && E.umie[scene] && !gl.isContextLost() ? 'webgl' : 'canvas'; if (w !== E.now) { E.now = w; L.G = w === 'webgl' ? G : null; L.setCtx(w === 'webgl' ? X : ctx2, w === 'webgl' ? cv : cv2); cv.style.visibility = w === 'webgl' ? 'visible' : 'hidden'; if (L.opt.quality < 0) L.setQuality(L.guessQuality()); } /* kazdy silnik ma wlasny poziom jakosci: pelne detale na Canvas przeladowuja karte na iPadzie 4 */
+    if (w === 'webgl') G.open();
+  };
+  E.end = function () { if (E.now === 'webgl') { try { G.flush(); } catch (e) { fail(e); } } };
+  E.fail = fail;
+  function fail(e) { E.on = false; if (G) G.live = false; E.why = String(e && e.message || e); if (E.strict) throw e; }
+  E.resize = function () { if (!E.on) return; if (smoothing() !== E.smooth) E.on = again(); else resize(); };
+  function resize() { cv.width = cv2.width; cv.height = cv2.height; cv.style.width = cv2.style.width; cv.style.height = cv2.style.height; if (G) G.sized(); }
+  /* czegos brakuje: w testach wyjatek, w grze ten ekran wraca na Canvas */
+  function brak(s) { var e = new Error('WebGL nie umie: ' + s); if (E.strict) throw e; E.why = e.message; E.umie[L.sceneName()] = 0; E.was = null; }
+
+  /* ---------- bufory klatki ---------- */
+  var MAXV = 65000, MAXI = 180000, AB = null, F = null, U = null, IX = null, nv = 0, ni = 0, VB = [], IB = [], ring = 0;
+  var C = [], nc = 0, cur = null, P2 = null, st = { dc: 0, tr: 0 /* indeksy */, tex: 0, mem: 0, ms: 0, v: 0, i: 0 };
+  function cmd(k, t) { var c = C[nc]; if (!c) c = C[nc] = { k: 0, t: null, i: 0, n: 0, f: null, o: null, a: new Float32Array(64), m: null }; if (!c.m) c.m = c.a.subarray(0, 9); nc++; c.k = k; c.t = t; c.i = ni; c.n = 0; c.f = null; c.o = null; cur = k === 0 ? c : null; return c; }
+  /* miejsce na n wierzcholkow i m indeksow w teksturze t; zwraca false, gdy klatka jest pelna (nie zdarza sie w grze) */
+  function room(n, m, t) { if (nv + n > MAXV || ni + m > MAXI) return false; if (!cur || cur.t !== t) cmd(0, t); cur.n += m; return true; }
+  function vert(x, y, u, v, c) { var o = nv * 5; F[o] = x; F[o + 1] = y; F[o + 2] = u; F[o + 3] = v; U[o + 4] = c; nv++; }
+
+  /* ---------- tekstury ---------- */
+  var AT = null, AN = 2048, ax = 0, ay = 0, ah = 0, ep = 0, ALL = [], WU = 2 / 2048;
+  function texture(w, h, mip, rep, lin) { var t = { id: gl.createTexture(), w: w, h: h, m: mip ? w * h * 5.33 : w * h * 4, g: gl }; gl.activeTexture(gl.TEXTURE0); gl.bindTexture(gl.TEXTURE_2D, t.id); gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, rep ? rep === 'm' ? gl.MIRRORED_REPEAT : gl.REPEAT : gl.CLAMP_TO_EDGE); gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, rep ? rep === 'm' ? gl.MIRRORED_REPEAT : gl.REPEAT : gl.CLAMP_TO_EDGE); gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR); gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, mip ? gl.LINEAR_MIPMAP_LINEAR : gl.LINEAR); st.mem += t.m; return t; }
+  function free(t) { if (t && t.id) { if (t.g === gl) gl.deleteTexture(t.id); st.mem -= t.m; t.id = null; } }
+  /* obraz w osobnej teksturze. mip wymaga potegi dwojki, wiec inny rozmiar trafia do wiekszej tekstury */
+  function upload(im, mip, rep, w, h) {
+    w = w || im.width; h = h || im.height; var t = texture(w, h, mip, rep); st.tex++; gl.pixelStorei(gl.UNPACK_PREMULTIPLY_ALPHA_WEBGL, true);
+    if (w === im.width && h === im.height) gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, im); else { gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, w, h, 0, gl.RGBA, gl.UNSIGNED_BYTE, null); gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, 0, gl.RGBA, gl.UNSIGNED_BYTE, im); }
+    if (mip) gl.generateMipmap(gl.TEXTURE_2D); G.bound = null; return t;
+  }
+  function place(w, h) { /* polka w atlasie; null, gdy pelny */ w += 2; h += 2; if (ax + w > AN) { ax = 0; ay += ah; ah = 0; } if (ay + h > AN) return null; var p = { x: ax + 1, y: ay + 1 }; ax += w; if (h > ah) ah = h; return p; }
+  /* czysci caly atlas: bez tego na brzegach obrazkow przeswituja stare litery jako linie na niebie */
+  var ONE = null, scale = 0; function fresh() { G.full = false; ep++; ax = ay = ah = 0; FT = {}; nft = 0; gl.activeTexture(gl.TEXTURE0); gl.bindTexture(gl.TEXTURE_2D, AT.id); gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, AN, AN, 0, gl.RGBA, gl.UNSIGNED_BYTE, null); put(ONE, place(8, 8)); }
+  function put(im, p) { st.tex++; gl.activeTexture(gl.TEXTURE0); gl.bindTexture(gl.TEXTURE_2D, AT.id); gl.pixelStorei(gl.UNPACK_PREMULTIPLY_ALPHA_WEBGL, true); gl.texSubImage2D(gl.TEXTURE_2D, 0, p.x, p.y, gl.RGBA, gl.UNSIGNED_BYTE, im); G.bound = null; }
+  /* zapis o obrazie: gdzie lezy na karcie. Maly trafia do atlasu, duzy ma wlasna teksture */
+  function rec(im) {
+    var r = im._gl, p; if (r && r.g === gl && r.w === im.width && r.h === im.height && (r.own || r.ep === ep)) return r; if (r && r.own) free(r.t);
+    if (im.width <= 256 && im.height <= 256 && !im.own && (p = place(im.width, im.height))) { put(im, p); r = { g: gl, t: AT, x: p.x, y: p.y, su: 1 / AN, sv: 1 / AN, w: im.width, h: im.height, own: false, ep: ep }; }
+    else { p = im.width === im.height && !(im.width & im.width - 1); r = { g: gl, t: upload(im, p), x: 0, y: 0, su: 1 / im.width, sv: 1 / im.height, w: im.width, h: im.height, own: true, im: im }; ALL.push(r); }
+    im._gl = r; return r;
+  }
+  /* obrazy oddane przez gre (szerokosc 1) zwalniaja tez miejsce na karcie */
+  function sweep() { for (var i = ALL.length - 1; i >= 0; i--) if (ALL[i].g !== gl || ALL[i].im.width !== ALL[i].w || ALL[i].im.height !== ALL[i].h) { free(ALL[i].t); ALL.splice(i, 1); } }
+
+  /* ---------- kolory ---------- */
+  var COL = {}, ncol = 0, LE = true;
+  function color(s) {
+    var c = COL[s], m, n; if (c) return c; if (ncol++ > 3000) { COL = {}; ncol = 0; }
+    if (s.charAt(0) === '#') { if (s.length === 4) s = '#' + s.charAt(1) + s.charAt(1) + s.charAt(2) + s.charAt(2) + s.charAt(3) + s.charAt(3); n = parseInt(s.slice(1), 16); c = [n >> 16 & 255, n >> 8 & 255, n & 255, 1]; }
+    else { m = /rgba?\(([^)]+)\)/.exec(s); if (!m) { brak('kolor ' + s); return [255, 0, 255, 1]; } m = m[1].split(','); c = [+m[0], +m[1], +m[2], m.length > 3 ? +m[3] : 1]; }
+    return (COL[s] = c);
+  }
+  function pack(r, g, b, a, add) { var A = a < 0 ? 0 : a > 1 ? 1 : a; r = r * A + 0.5 | 0; g = g * A + 0.5 | 0; b = b * A + 0.5 | 0; A = add ? 0 : A * 255 + 0.5 | 0; return ((A << 24) | (b << 16) | (g << 8) | r) >>> 0; } /* dodawanie swiatla to krycie 0 przy kolorach juz pomnozonych przez przezroczystosc */
+
+  /* ---------- polecenia jak w canvas 2D ---------- */
+  var X = { canvas: null, fillStyle: '#000', strokeStyle: '#000', lineWidth: 1, lineCap: 'butt', lineJoin: 'miter', globalAlpha: 1, globalCompositeOperation: 'source-over', font: '600 10px sans-serif', textAlign: 'left', textBaseline: 'alphabetic', gl: true };
+  var a0 = 1, b0 = 0, c0 = 0, d0 = 1, e0 = 0, f0 = 0, SK = [], sk = 0; /* macierz i stos */
+  var PX = new Float32Array(20000), PY = new Float32Array(20000), np = 0, SB = new Int32Array(4000), SC = new Uint8Array(4000), ns = 0, lx = 0, ly = 0;
+  function add() { var g = X.globalCompositeOperation; if (g === 'lighter') return true; if (g !== 'source-over') brak('mieszanie ' + g); return false; }
+  function paint(s) { var c = color(s); return pack(c[0], c[1], c[2], c[3] * X.globalAlpha, add()); }
+  X.save = function () { var s = SK[sk]; if (!s) s = SK[sk] = { m: new Float64Array(6) }; sk++; s.m[0] = a0; s.m[1] = b0; s.m[2] = c0; s.m[3] = d0; s.m[4] = e0; s.m[5] = f0; s.ga = X.globalAlpha; s.gc = X.globalCompositeOperation; s.fs = X.fillStyle; s.ss = X.strokeStyle; s.lw = X.lineWidth; s.lc = X.lineCap; s.lj = X.lineJoin; s.fo = X.font; s.ta = X.textAlign; s.tb = X.textBaseline; };
+  X.restore = function () { if (!sk) return; var s = SK[--sk]; a0 = s.m[0]; b0 = s.m[1]; c0 = s.m[2]; d0 = s.m[3]; e0 = s.m[4]; f0 = s.m[5]; X.globalAlpha = s.ga; X.globalCompositeOperation = s.gc; X.fillStyle = s.fs; X.strokeStyle = s.ss; X.lineWidth = s.lw; X.lineCap = s.lc; X.lineJoin = s.lj; X.font = s.fo; X.textAlign = s.ta; X.textBaseline = s.tb; };
+  X.setTransform = function (a, b, c, d, e, f) { a0 = a; b0 = b; c0 = c; d0 = d; e0 = e; f0 = f; };
+  X.transform = function (a, b, c, d, e, f) { var A = a0, B = b0, Q = c0, D = d0; a0 = A * a + Q * b; b0 = B * a + D * b; c0 = A * c + Q * d; d0 = B * c + D * d; e0 += A * e + Q * f; f0 += B * e + D * f; };
+  X.translate = function (x, y) { e0 += a0 * x + c0 * y; f0 += b0 * x + d0 * y; };
+  X.scale = function (x, y) { a0 *= x; b0 *= x; c0 *= y; d0 *= y; };
+  X.rotate = function (r) { var c = Math.cos(r), s = Math.sin(r), A = a0, B = b0; a0 = A * c + c0 * s; b0 = B * c + d0 * s; c0 = c0 * c - A * s; d0 = d0 * c - B * s; };
+  X.fillRect = function (x, y, w, h) { if (room(4, 6, AT)) rect(x, y, w, h, WU, WU, WU, WU, paint(X.fillStyle)); };
+  function rect(x, y, w, h, u, v, u1, v1, c) {
+    var o = nv * 5, i = ni, n = nv, px = a0 * x + c0 * y + e0, py = b0 * x + d0 * y + f0, wx = a0 * w, wy = b0 * w, hx = c0 * h, hy = d0 * h;
+    F[o] = px; F[o + 1] = py; F[o + 2] = u; F[o + 3] = v; U[o + 4] = c; F[o + 5] = px + wx; F[o + 6] = py + wy; F[o + 7] = u1; F[o + 8] = v; U[o + 9] = c; F[o + 10] = px + wx + hx; F[o + 11] = py + wy + hy; F[o + 12] = u1; F[o + 13] = v1; U[o + 14] = c; F[o + 15] = px + hx; F[o + 16] = py + hy; F[o + 17] = u; F[o + 18] = v1; U[o + 19] = c;
+    IX[i] = n; IX[i + 1] = n + 1; IX[i + 2] = n + 2; IX[i + 3] = n; IX[i + 4] = n + 2; IX[i + 5] = n + 3; nv += 4; ni += 6;
+  }
+  X.drawImage = function (im, a, b, c, d, e, f, g, h) {
+    var T = im.tint, r = rec(T ? im.base : im), A = X.globalAlpha, w; if (!r || A <= 0) return; if (arguments.length < 9) { if (arguments.length < 5) { c = im.width; d = im.height; } e = a; f = b; g = c; h = d; a = b = 0; c = r.w; d = r.h; } if (!room(4, 6, r.t)) return;
+    if (T) { T = color(T); w = pack(T[0], T[1], T[2], A, add()); } else { w = A >= 1 ? 255 : A * 255 + 0.5 | 0; w = ((add() ? 0 : w << 24) | (w << 16) | (w << 8) | w) >>> 0; } rect(e, f, g, h, (r.x + a) * r.su, (r.y + b) * r.sv, (r.x + a + c) * r.su, (r.y + b + d) * r.sv, w);
+  };
+  /* sciezki: punkty od razu w pikselach obrazu */
+  X.beginPath = function () { np = 0; ns = 0; };
+  function push(x, y) { if (np < 19990) { PX[np] = x; PY[np] = y; np++; } }
+  X.moveTo = function (x, y) { if (ns < 3990) { SB[ns] = np; SC[ns] = 0; ns++; } push(a0 * x + c0 * y + e0, b0 * x + d0 * y + f0); lx = x; ly = y; };
+  X.lineTo = function (x, y) { if (!ns) { X.moveTo(x, y); return; } push(a0 * x + c0 * y + e0, b0 * x + d0 * y + f0); lx = x; ly = y; };
+  X.closePath = function () { if (ns) SC[ns - 1] = 1; };
+  X.arc = function (x, y, r, a, b, ccw) {
+    var d = b - a, n, i, q; if (!ccw) { if (d >= TAU) d = TAU; else { d %= TAU; if (d < 0) d += TAU; } } else if (-d >= TAU) d = -TAU; else { d %= TAU; if (d > 0) d -= TAU; }
+    n = Math.max(6, Math.min(120, Math.ceil(Math.abs(d) * Math.sqrt(r * Math.sqrt(Math.abs(a0 * d0 - b0 * c0))) * 0.95))); for (i = 0; i <= n; i++) { q = a + d * i / n; X.lineTo(x + Math.cos(q) * r, y + Math.sin(q) * r); } if (Math.abs(d) >= TAU - 1e-6) { np--; X.closePath(); }
+  };
+  X.quadraticCurveTo = function (cx, cy, x, y) { var i, q, p, x0 = lx, y0 = ly; for (i = 1; i <= 10; i++) { q = i / 10; p = 1 - q; X.lineTo(p * p * x0 + 2 * p * q * cx + q * q * x, p * p * y0 + 2 * p * q * cy + q * q * y); } };
+  X.rect = function (x, y, w, h) { X.moveTo(x, y); X.lineTo(x + w, y); X.lineTo(x + w, y + h); X.lineTo(x, y + h); X.closePath(); };
+  var TR = new Int32Array(4000);
+  X.fill = function () {
+    var c = paint(X.fillStyle), s, i, a, n, q, v, o, sg; for (s = 0; s < ns; s++) {
+      a = SB[s]; n = (s + 1 < ns ? SB[s + 1] : np) - a; if (n < 3 || !room(n, (n - 2) * 3, AT)) continue; v = nv; o = 0; sg = 0;
+      for (i = 0; i < n; i++) { vert(PX[a + i], PY[a + i], WU, WU, c); q = turn(a + i, a + (i + 1) % n, a + (i + 2) % n); if (q > 0.01) sg |= 1; else if (q < -0.01) sg |= 2; }
+      if (sg !== 3) for (i = 1; i < n - 1; i++) { IX[ni++] = v; IX[ni++] = v + i; IX[ni++] = v + i + 1; } else ears(a, n, v);
+    }
+  };
+  function turn(a, b, c) { return (PX[b] - PX[a]) * (PY[c] - PY[b]) - (PY[b] - PY[a]) * (PX[c] - PX[b]); }
+  function ears(a, n, v) { /* wielokat wklesly: odcinanie uszu */
+    var i, j, m = n, ar = 0, g = 0, p, q, r, ok, left = (n - 2) * 3, x, y; for (i = 0; i < n; i++) { TR[i] = i; j = (i + 1) % n; ar += PX[a + i] * PY[a + j] - PX[a + j] * PY[a + i]; } i = 0;
+    while (m > 2 && g++ < n * n) {
+      p = TR[i % m]; q = TR[(i + 1) % m]; r = TR[(i + 2) % m]; ok = turn(a + p, a + q, a + r) * ar > 0;
+      if (ok) for (j = 0; j < m; j++) { x = TR[j]; if (x === p || x === q || x === r) continue; y = turn(a + p, a + q, a + x) * ar > 0 && turn(a + q, a + r, a + x) * ar > 0 && turn(a + r, a + p, a + x) * ar > 0; if (y) { ok = false; break; } }
+      if (ok || g > n * n - m) { IX[ni++] = v + p; IX[ni++] = v + q; IX[ni++] = v + r; left -= 3; for (j = (i + 1) % m; j < m - 1; j++) TR[j] = TR[j + 1]; m--; } else i++;
+    }
+    while (left > 0) { IX[ni++] = v; left--; }
+  }
+  /* kreska to wstega z miekkimi brzegami szerokosci piksela: dokladnie tak wyglada wygladzona kreska w canvasie */
+  function lane(x, y, nx, ny, o, i, c) { vert(x + nx * o, y + ny * o, WU, WU, 0); vert(x + nx * i, y + ny * i, WU, WU, c); vert(x - nx * i, y - ny * i, WU, WU, c); vert(x - nx * o, y - ny * o, WU, WU, 0); }
+  function join() { var v = nv - 8, k; for (k = 0; k < 3; k++) { IX[ni++] = v + k; IX[ni++] = v + k + 1; IX[ni++] = v + k + 4; IX[ni++] = v + k + 1; IX[ni++] = v + k + 5; IX[ni++] = v + k + 4; } cur.n += 18; }
+  var QX = new Float32Array(20010), QY = new Float32Array(20010), CAP = [0.35, 0.94, 0.7, 0.71, 0.92, 0.39, 1, 0.06];
+  X.stroke = function () {
+    var w = X.lineWidth * Math.sqrt(Math.abs(a0 * d0 - b0 * c0)), q = color(X.strokeStyle), c = pack(q[0], q[1], q[2], q[3] * X.globalAlpha * Math.min(1, w), add()), out = (w + 1) / 2, inn = Math.abs(w - 1) / 2, rnd = X.lineCap === 'round', s, i, a, n, m, x, y, cl, dx, dy, l, nx, ny, px, py, d, k, e;
+    if (!(c >>> 0) || !(w > 0)) return;
+    for (s = 0; s < ns; s++) {
+      a = SB[s]; n = (s + 1 < ns ? SB[s + 1] : np) - a; cl = SC[s]; m = 0; for (i = 0; i < n; i++) { x = PX[a + i]; y = PY[a + i]; if (m && Math.abs(x - QX[m - 1]) + Math.abs(y - QY[m - 1]) < 0.02) continue; QX[m] = x; QY[m] = y; m++; } if (cl && m > 2 && Math.abs(QX[0] - QX[m - 1]) + Math.abs(QY[0] - QY[m - 1]) < 0.02) m--; if (m < 2) { if (!rnd || !m) continue; QX[1] = QX[0] + 0.03; QY[1] = QY[0]; m = 2; } if (m < 3) cl = 0;
+      if (nv + m * 8 + 40 > MAXV || ni + m * 36 + 200 > MAXI) return; if (!cur || cur.t !== AT) cmd(0, AT); px = 0; py = 0; e = cl ? m + 1 : m;
+      for (i = 0; i < e; i++) {
+        k = i % m; x = QX[k]; y = QY[k]; if (i < e - 1 || cl) { d = (k + 1) % m; dx = QX[d] - x; dy = QY[d] - y; l = Math.sqrt(dx * dx + dy * dy) || 1; nx = -dy / l; ny = dx / l; } else { nx = px; ny = py; }
+        if (!i) { if (cl) { dx = x - QX[m - 1]; dy = y - QY[m - 1]; l = Math.sqrt(dx * dx + dy * dy) || 1; px = -dy / l; py = dx / l; } else { px = nx; py = ny; if (rnd) for (k = w < 2.5 ? 6 : 0, l = 3; l >= 0; l--) { if (k && l !== 1) continue; d = CAP[l * 2] * w / 2; lane(x - ny * d, y + nx * d, nx, ny, CAP[l * 2 + 1] * w / 2 + 0.5, Math.max(0, CAP[l * 2 + 1] * w / 2 - 0.5), c); if (l < 3 && !k) join(); } } }
+        d = (1 + px * nx + py * ny) / 2;
+        if (d > 0.22) { dx = (px + nx) / 2 / d; dy = (py + ny) / 2 / d; lane(x, y, dx, dy, out, inn, c); if (i || rnd && !cl) join(); } else { lane(x, y, px, py, out, inn, c); if (i) join(); lane(x, y, nx, ny, out, inn, c); } /* ostry rog: dwa konce zamiast dlugiego kolca */
+        px = nx; py = ny;
+      }
+      if (rnd && !cl) for (l = 0; l < 4; l++) { if (w < 2.5 && l !== 1) continue; d = CAP[l * 2] * w / 2; lane(x + py * d, y - px * d, px, py, CAP[l * 2 + 1] * w / 2 + 0.5, Math.max(0, CAP[l * 2 + 1] * w / 2 - 0.5), c); join(); }
+    }
+  };
+  X.clearRect = X.clip = X.strokeRect = X.createPattern = X.putImageData = function () { brak('clearRect, clip, strokeRect, wzor albo putImageData na glownym plotnie'); };
+  X.createRadialGradient = X.createLinearGradient = function () { brak('gradient na glownym plotnie'); return { addColorStop: function () {} }; };
+
+  /* ---------- napisy: kazda litera raz trafia do atlasu, potem to zwykly kwadrat ---------- */
+  var FT = {}, nft = 0, TC = null, TX = null, MW = {}, nmw = 0;
+  function measure(font, s) { var k = font + '|' + s, w = MW[k]; if (w !== undefined) return w; if (nmw++ > 4000) { MW = {}; nmw = 0; } if (TX.font0 !== font) { TX.font = font; TX.font0 = font; } return (MW[k] = TX.measureText(s).width); }
+  X.measureText = function (s) { MT.width = measure(X.font, s); return MT; }; var MT = { width: 0 };
+  function face(font, k) { /* krój w pikselach obrazu, z dokladnoscia do cwierci piksela */
+    var key = font + '|' + k, f = FT[key], m, px, q; if (f) return f; if (nft++ > 400) { FT = {}; nft = 1; } m = /^(.*?)([\d.]+)px (.*)$/.exec(font); if (!m) { brak('czcionka ' + font); return null; } px = m[2] * k; q = Math.max(4, Math.round(px * 4) / 4);
+    f = FT[key] = FT['=' + m[1] + q] || (FT['=' + m[1] + q] = { f: m[1] + q + 'px ' + m[3], px: q, g: {}, s: [], n: q < 20 ? 4 : q < 40 ? 2 : 1, h: Math.ceil(q * 1.5) + 2, dy: null }); if (!f.dy) f.dy = lines(f); return (FT[key] = { q: f, r: px / q, lay: {}, n: 0 });
+  }
+  /* Przegladarka zaokragla linie pisma po swojemu (Safari inaczej niz Chrome), wiec sprawdzamy to na literze H: f.dy[j] = o ile pikseli nizej wypada napis, gdy y ma ulamek j / 4 */
+  function lines(f) {
+    var w = Math.ceil(f.px) + 4, d, j, x, y, s, top = 0, r = []; if (TC.width < w * 4 || TC.height < f.h + 2) { TC.width = Math.max(TC.width, w * 4); TC.height = Math.max(TC.height, f.h + 2); } TX.clearRect(0, 0, TC.width, TC.height); TX.font = f.f; TX.font0 = f.f; TX.textBaseline = 'middle'; TX.fillStyle = '#fff'; for (j = 0; j < 4; j++) TX.fillText('H', 2 + j * w, (f.h >> 1) + j / 4);
+    d = TX.getImageData(0, 0, w * 4, f.h + 2).data; for (j = 0; j < 4; j++) { r[j] = 0; for (y = top = 0; y < f.h + 2; y++) { s = 0; for (x = 0; x < w; x++) s += d[(y * w * 4 + j * w + x) * 4 + 3]; if (s > top) top = s; if (s > top * 0.5 && s > 300) r[j] = y; } } for (j = 1; j < 4; j++) r[j] -= r[0]; r[0] = 0; return r;
+  }
+  /* caly alfabet kroju naraz: jedno przeslanie zamiast dziesiatek. Plotno ponizej 256 x 256 pikseli powierzchni, bo wieksze iOS trzyma na karcie i wolno oddaje */
+  var ABC = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789.,:;!?+-/%()\u2013\u2026\u00d7ĄĆĘŁŃÓŚŹŻąćęłńóśźż';
+  function strip(f, ph) {
+    var i = 0, j, w, x, n, p, c, g, max = Math.min(AN - 4, Math.floor(65000 / f.h)), ws = [], at = []; f.s[ph] = true; if (TX.font0 !== f.f) { TX.font = f.f; TX.font0 = f.f; } for (j = 0; j < ABC.length; j++) ws.push(Math.ceil(TX.measureText(ABC.charAt(j)).width) + 5);
+    while (i < ABC.length) { for (x = 0, n = i; n < ABC.length && x + ws[n] <= max; n++) { at[n] = x; x += ws[n]; } p = L.mk(x, f.h); c = p.getContext('2d'); c.font = f.f; c.textBaseline = 'middle'; c.fillStyle = '#fff'; for (j = i; j < n; j++) c.fillText(ABC.charAt(j), at[j] + 2 + ph / f.n, f.h >> 1); g = place(x, f.h); if (!g) { G.full = true; return; } put(p, g); p.width = p.height = 1; for (j = i; j < n; j++) f.g[ABC.charAt(j) + ph] = { x: g.x + at[j], y: g.y, w: ws[j] }; i = n; }
+  }
+  function glyph(f, ch, ph) {
+    var k = ch + ph, g = f.g[k], w, p, x; if (g) return g; if (ch === ' ') return (f.g[k] = { w: 0 }); if (f.px < 36 && !f.s[ph]) { strip(f, ph); if (f.g[k]) return f.g[k]; } if (TX.font0 !== f.f) { TX.font = f.f; TX.font0 = f.f; } w = Math.ceil(TX.measureText(ch).width) + 5;
+    p = L.mk(w, f.h); x = p.getContext('2d'); x.font = f.f; x.textBaseline = 'middle'; x.fillStyle = '#fff'; x.fillText(ch, 2 + ph / f.n, f.h >> 1);
+    g = place(w, f.h); if (!g) { G.full = true; return (f.g[k] = { w: 0 }); } put(p, g); p.width = p.height = 1; return (f.g[k] = { x: g.x, y: g.y, w: w });
+  }
+  /* kroje z walki, przygotowane pod ekranami przed nia: po jednym pasku na klatke */
+  var SIZES = [[9, 700], [10, 700], [11, 700], [12, 700], [13, 700], [13, 600], [9, 600]];
+  /* to samo z blyskami, dymem i falami (fx.js): pierwsze uzycie w srodku walki to zaciecie, na iPadzie 4 nawet 0,2 s */
+  var wk = 0, we = -1, wq = null; function warmFx() { var im, r, n = 0; if (we !== ep || wq !== L.q) { we = ep; wq = L.q; wk = 0; } while ((im = L.fx.sprite(wk))) { wk++; r = im._gl; if (r && r.g === gl && (r.own || r.ep === ep)) continue; rec(im); if (im.width > 64 || ++n > 3) return true; } return n > 0; } /* male po cztery na klatke */
+  function warmText() { var i, j, f; for (i = 0; i < SIZES.length; i++) { f = face(L.font(SIZES[i][0] * V.u, SIZES[i][1]), V.s); if (!f || f.q.px >= 36) continue; for (j = 0; j < f.q.n; j++) if (!f.q.s[j]) { strip(f.q, j); return true; } } return false; }
+  X.fillText = function (s, x, y) {
+    s = String(s); var k = Math.sqrt(Math.abs(a0 * d0 - b0 * c0)), f = face(X.font, k), lay, i, n = s.length, c, g, px, py, ph, w, h, r, q; if (!f || !n || X.globalAlpha <= 0) return; if (X.textBaseline !== 'middle') brak('linia tekstu ' + X.textBaseline);
+    lay = f.lay[s]; if (!lay) { if (f.n++ > 500) { f.lay = {}; f.n = 0; } lay = f.lay[s] = new Float32Array(n + 1); for (i = 1; i <= n; i++) lay[i] = measure(X.font, s.slice(0, i)) * k; }
+    w = lay[n]; px = a0 * x + c0 * y + e0; py = b0 * x + d0 * y + f0; if (b0 || c0) { brak('obrocony napis'); return; } if (X.textAlign === 'center') px -= w / 2; else if (X.textAlign === 'right' || X.textAlign === 'end') px -= w;
+    c = paint(X.fillStyle); q = f.q; r = f.r; h = q.h; g = Math.floor(py); py = g + q.dy[Math.min(3, Math.round((py - g) * 4))] + (py - g > 0.875 ? 1 - q.dy[3] : 0) - (h >> 1) * r; if (px > V.W * V.s + 50 || px + w < -50) return;
+    for (i = 0; i < n; i++) { x = px + lay[i] + (q.n < 4 ? 0.5 / q.n : 0); ph = Math.floor((x - Math.floor(x)) * q.n); g = glyph(q, s.charAt(i), ph); if (!g.w || !room(4, 6, AT)) continue; x = Math.floor(x) - 2 * r; raw(x, py, g.w * r, h * r, g.x / AN, g.y / AN, (g.x + g.w) / AN, (g.y + h) / AN, c); }
+  };
+  function raw(x, y, w, h, u, v, u1, v1, c) { var n = nv; vert(x, y, u, v, c); vert(x + w, y, u1, v, c); vert(x + w, y + h, u1, v1, c); vert(x, y + h, u, v1, c); IX[ni++] = n; IX[ni++] = n + 1; IX[ni++] = n + 2; IX[ni++] = n; IX[ni++] = n + 2; IX[ni++] = n + 3; }
+
+  /* ---------- programy i koniec klatki ---------- */
+  function program(vs, fs, at) {
+    var p = gl.createProgram(), i, o, n, u; function sh(t, s) { var q = gl.createShader(t); gl.shaderSource(q, s); gl.compileShader(q); if (!gl.getShaderParameter(q, gl.COMPILE_STATUS) && !gl.isContextLost()) throw new Error('program cieniujacy: ' + gl.getShaderInfoLog(q)); gl.attachShader(p, q); }
+    sh(gl.VERTEX_SHADER, 'precision highp float;\n' + vs); sh(gl.FRAGMENT_SHADER, 'precision mediump float;\n' + fs); for (i = 0; i < at.length; i++) gl.bindAttribLocation(p, i, at[i]); gl.linkProgram(p); if (!gl.getProgramParameter(p, gl.LINK_STATUS) && !gl.isContextLost()) throw new Error('program: ' + gl.getProgramInfoLog(p));
+    o = { id: p, n: at.length, u: {} }; n = gl.getProgramParameter(p, gl.ACTIVE_UNIFORMS) || 0; for (i = 0; i < n; i++) { u = gl.getActiveUniform(p, i).name.replace(/\[0\]$/, ''); o.u[u] = gl.getUniformLocation(p, u); } return o;
+  }
+  var on = 0; function use(p) { var i; if (G.prog === p) return; G.prog = p; gl.useProgram(p.id); for (i = on; i < p.n; i++) gl.enableVertexAttribArray(i); for (i = p.n; i < on; i++) gl.disableVertexAttribArray(i); on = p.n; }
+  function bind(t) { if (G.bound !== t) { G.bound = t; gl.activeTexture(gl.TEXTURE0); gl.bindTexture(gl.TEXTURE_2D, t.id); } }
+  function build() {
+    var i; G = { gl: gl, X: X, st: st, cmd: cmd, program: program, use: use, bind: bind, texture: texture, upload: upload, free: free, prog: null, bound: null, full: false, pre: null, t: 0, AT: null };
+    AB = AB || new ArrayBuffer(MAXV * 20); F = new Float32Array(AB); U = new Uint32Array(AB); IX = IX || new Uint16Array(MAXI); on = 0; VB = []; IB = []; for (i = 0; i < 3; i++) { VB.push(gl.createBuffer()); IB.push(gl.createBuffer()); } for (i = 0; i < ALL.length; i++) st.mem -= ALL[i].t.m; if (AT) st.mem -= AT.m; ALL = []; FT = {}; nft = 0;
+    if (!TC) { TC = L.mk(64, 64); TX = TC.getContext('2d'); } TX.font0 = ''; ax = ay = ah = 0; AT = G.AT = texture(AN, AN, false, false); ONE = L.mk(8, 8); X.canvas = cv; i = ONE.getContext('2d'); i.fillStyle = '#fff'; i.fillRect(0, 0, 8, 8); fresh(); WU = 5 / AN;
+    P2 = program('attribute vec2 a; attribute vec2 b; attribute vec4 c; uniform vec2 r; varying vec2 t; varying vec4 k; void main(){ t = b; k = c; gl_Position = vec4(a.x * r.x - 1.0, 1.0 - a.y * r.y, 0.0, 1.0); }', 'uniform sampler2D s; varying vec2 t; varying vec4 k; void main(){ gl_FragColor = texture2D(s, t) * k; }', ['a', 'b', 'c']);
+    if (L.glParts) L.glParts(G); if (L.glGen) L.glGen(G); gl.disable(gl.DITHER); gl.enable(gl.BLEND); gl.blendFunc(gl.ONE, gl.ONE_MINUS_SRC_ALPHA); gl.depthFunc(gl.LEQUAL); st.dc = 0; E.G = G; L.gl = { st: st, busy: G_busy, finish: G_finish, info: G_info };
+    G.sized = function () { if (scale !== V.s * V.u) { scale = V.s * V.u; G.full = true; } /* inne litery: atlas od nowa teraz, a nie gdy sie przepelni w walce */ if (G.onsize) G.onsize(cv.width, cv.height); };
+    G.open = function () { if (!G.live) { G.live = true; nv = ni = nc = 0; cur = null; sk = 0; st.tex = 0; if (G.full) fresh(); } }; /* pelny atlas liter zaczyna sie od nowa miedzy klatkami */
+    G.batch = function (c) { use(P2); gl.bindBuffer(gl.ARRAY_BUFFER, VB[ring]); gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, IB[ring]); gl.vertexAttribPointer(0, 2, gl.FLOAT, false, 20, 0); gl.vertexAttribPointer(1, 2, gl.FLOAT, false, 20, 8); gl.vertexAttribPointer(2, 4, gl.UNSIGNED_BYTE, true, 20, 16); gl.uniform2f(P2.u.r, 2 / cv.width, 2 / cv.height); };
+    G.run = function (from, to, pre) { var i, c; for (i = from; i < to; i++) { c = C[i]; if (c.k) { c.f(c, pre); continue; } if (!c.n) continue; if (G.prog !== P2) G.batch(); bind(c.t); gl.drawElements(gl.TRIANGLES, c.n, gl.UNSIGNED_SHORT, c.i * 2); st.dc++; st.tr += c.n; } };
+    G.count = function () { return nc; };
+    G.flush = function () {
+      var t = L.perf ? L.perf() : 0; G.live = false; cur = null; st.dc = st.tr = 0; st.v = nv; st.i = ni; ring = (ring + 1) % 3; G.prog = null; G.bound = null;
+      gl.bindBuffer(gl.ARRAY_BUFFER, VB[ring]); gl.bufferData(gl.ARRAY_BUFFER, view(F, nv * 5), gl.STREAM_DRAW); gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, IB[ring]); gl.bufferData(gl.ELEMENT_ARRAY_BUFFER, view(IX, ni), gl.STREAM_DRAW);
+      if (G.before) G.before(); gl.bindFramebuffer(gl.FRAMEBUFFER, null); gl.viewport(0, 0, cv.width, cv.height); gl.depthMask(true); gl.depthRange(0, 1); gl.clearColor(0.016, 0.027, 0.051, 1); gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT); gl.disable(gl.DEPTH_TEST); gl.disable(gl.CULL_FACE);
+      G.run(0, nc, false); if ((G.t = (G.t + 1) % 120) === 0) sweep(); if (t) st.ms = L.perf() - t;
+    };
+    function G_finish() { var b = new Uint8Array(4); gl.readPixels(0, 0, 1, 1, gl.RGBA, gl.UNSIGNED_BYTE, b); }
+    function G_busy() { return !!G.waiting; }
+    function G_info() { return { karta: E.card, tekstura: gl.getParameter(gl.MAX_TEXTURE_SIZE), glebia: gl.getParameter(gl.DEPTH_BITS), probki: gl.getParameter(gl.SAMPLES), atrybuty: gl.getParameter(gl.MAX_VERTEX_ATTRIBS), atlas: Math.round((ay + ah) / AN * 100), kroje: Object.keys(FT).filter(function (k) { return k.charAt(0) !== '='; }).length }; }
+  }
+  /* gotowe widoki tablic co 2048 elementow: w klatce nic nie powstaje */
+  var VW = {}; function view(a, n) { var q = a === F ? 'f' : 'i', k = Math.min(Math.ceil(Math.max(1, n) / 2048), Math.ceil(a.length / 2048)), w = VW[q + k]; if (!w || w.buffer !== a.buffer) w = VW[q + k] = a.subarray(0, Math.min(a.length, k * 2048)); return w; }
+  E.X = X;
+})(window.L);
+
+/* Ciezkie rzeczy dla WebGL: niebo, gwiazdy, grunt, statki, wielkie miasta i ich poswiata.
+   Ksztalty i tekstury leza na stale w pamieci karty, a na klatke idzie tylko kamera i kilka liczb.
+   Wszystko jest przepisane jeden do jednego z rysowania na Canvas (sky.js, orbit.js, gfx.js, city.js): zmieniasz wzor tam, zmien i tutaj. */
+(function (L) {
+  'use strict';
+  var V = L.view, cam = L.cam, TAU = L.TAU, G = null, gl = null, Ps = null, Pg = null, Pt = null, Pm = null, Pn = null, Pc = null, Pk = null, Pu = null, Pq = null, Bs = null, Bt = {}, Bg = null, Qb = null, TL = null, slice = 0, zn = 0;
+
+  /* ---------- kamera wspolna dla wszystkich programow ----------
+     R: swiat -> kamera, P: kamera -> ekran, D: glebia = D.x + D.y / z */
+  var PR = 'uniform mat3 R; uniform vec3 e; uniform vec4 P; uniform vec2 D; vec4 pr(vec3 c){ return vec4(c.x * P.x + c.z * P.z, c.y * P.y + c.z * P.w, c.z * D.x + D.y, c.z); }\n';
+  function view(c, near, far) {
+    var a = c.a; a[0] = cam.rx; a[1] = cam.ux; a[2] = cam.fx; a[3] = cam.ry; a[4] = cam.uy; a[5] = cam.fy; a[6] = cam.rz; a[7] = cam.uz; a[8] = cam.fz; screen(a, near, far); a[13] = cam.x; a[14] = cam.y; a[15] = cam.z;
+  }
+  function screen(a, near, far) { a[9] = 2 * V.f / V.W; a[10] = 2 * V.f / V.H; a[11] = 2 * V.cx / V.W - 1; a[12] = 1 - 2 * V.cy / V.H; if (near) { a[16] = (far + near) / (far - near); a[17] = -2 * far * near / (far - near); } else a[16] = a[17] = 0; }
+  function camera(p, c) { var a = c.a, u = p.u; gl.uniformMatrix3fv(u.R, false, c.m); gl.uniform4f(u.P, a[9], a[10], a[11], a[12]); gl.uniform2f(u.D, a[16], a[17]); if (u.e) gl.uniform3f(u.e, a[13], a[14], a[15]); }
+  function stat(data, ix) { var b = { v: gl.createBuffer(), i: ix ? gl.createBuffer() : null, n: ix ? ix.length : 0 }; gl.bindBuffer(gl.ARRAY_BUFFER, b.v); gl.bufferData(gl.ARRAY_BUFFER, data, gl.STATIC_DRAW); if (ix) { gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, b.i); gl.bufferData(gl.ELEMENT_ARRAY_BUFFER, ix, gl.STATIC_DRAW); } G.st.mem += b.m = data.byteLength + (ix ? ix.byteLength : 0); b.g = gl; G.prog = null; return b; }
+  function toss(b) { if (!b) return; if (b.d) toss(b.d); if (b.g === gl) { gl.deleteBuffer(b.v); if (b.i) gl.deleteBuffer(b.i); G.st.mem -= b.m; } }
+  function buf(b) { gl.bindBuffer(gl.ARRAY_BUFFER, b.v); if (b.i) gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, b.i); }
+  function at(i, n, st, of) { gl.vertexAttribPointer(i, n, gl.FLOAT, false, st, of); }
+  function tri(n, of) { gl.drawElements(gl.TRIANGLES, n, gl.UNSIGNED_SHORT, (of || 0) * 2); G.st.dc++; G.st.tr += n; }
+  function second(t) { gl.activeTexture(gl.TEXTURE1); gl.bindTexture(gl.TEXTURE_2D, t.id); gl.activeTexture(gl.TEXTURE0); }
+
+  /* ---------- niebo ---------- */
+  var NA = 48, NE = 24;
+  function dome() {
+    var v = new Float32Array((NA + 1) * (NE + 1) * 5), ix = new Uint16Array(NA * NE * 6), i, j, k = 0, e, a; for (j = 0; j <= NE; j++) for (i = 0; i <= NA; i++) { e = (0.5 - j / NE) * Math.PI; a = i / NA * TAU; v[k++] = Math.sin(a) * Math.cos(e); v[k++] = Math.sin(e); v[k++] = Math.cos(a) * Math.cos(e); v[k++] = i / NA; v[k++] = j / NE; }
+    k = 0; for (j = 0; j < NE; j++) for (i = 0; i < NA; i++) { a = j * (NA + 1) + i; ix[k++] = a; ix[k++] = a + 1; ix[k++] = a + NA + 2; ix[k++] = a; ix[k++] = a + NA + 2; ix[k++] = a + NA + 1; } return stat(v, ix);
+  }
+  function runSky(c) { G.use(Ps); camera(Ps, c); gl.uniform1f(Ps.u.k, c.a[20]); G.bind(c.o); buf(Bs); at(0, 3, 20, 0); at(1, 2, 20, 12); solid(c.a[20]); tri(c.a[21]); gl.enable(gl.BLEND); }
+  /* nieprzezroczyste rysujemy bez mieszania: uklady PowerVR nie licza wtedy pikseli, ktore cos pozniej zakryje */
+  function solid(al) { if (al > 0.999) gl.disable(gl.BLEND); }
+  function stars(kind, s) {
+    var v = new Float32Array(760 * 24), ix = new Uint16Array(760 * 6), i, j, k = 0, o = 0; if (Bt[kind]) return Bt[kind]; for (i = 0; i < 760; i++) { for (j = 0; j < 4; j++) { v[k++] = s.p[i * 3]; v[k++] = s.p[i * 3 + 1]; v[k++] = s.p[i * 3 + 2]; v[k++] = j === 1 || j === 2 ? 1 : 0; v[k++] = j > 1 ? 1 : 0; v[k++] = s.b[i]; } j = i * 4; ix[o++] = j; ix[o++] = j + 1; ix[o++] = j + 2; ix[o++] = j; ix[o++] = j + 2; ix[o++] = j + 3; } return (Bt[kind] = stat(v, ix));
+  }
+  function runStars(c) { G.use(Pt); camera(Pt, c); gl.uniform4f(Pt.u.k, c.a[20], c.a[21], c.a[22], c.a[23]); gl.uniform1f(Pt.u.low, c.a[24]); buf(c.o); at(0, 3, 24, 0); at(1, 3, 24, 12); tri(c.o.n); }
+  function sky(J, al, low, kind, s, size) {
+    var c = G.cmd(1, null), a; if (!J.tx || J.tx.g !== gl) J.tx = G.upload(J.cv); c.o = J.tx; c.f = runSky; view(c); c.a[20] = al; c.a[21] = (low ? Math.ceil(NE * 0.63) : NE) * NA * 6;
+    c = G.cmd(1, null); c.o = stars(kind, s); c.f = runStars; view(c); a = c.a; a[20] = size * 2 / V.W; a[21] = size * 2 / V.H; a[22] = al; a[23] = 0; a[24] = low ? -0.28 : -2;
+  }
+
+  /* ---------- grunt ----------
+     siatka kolowa pod kamera, promien = horyzont. Mgla i drobna rzezba zaleza od odleglosci, tak jak w level() */
+  var RA = 96, RR = 30;
+  function disc() {
+    var v = new Float32Array(RA * (RR + 1) * 4), ix = new Uint16Array(RA * RR * 6), i, j, k = 0, t, a; for (j = 0; j <= RR; j++) for (i = 0; i < RA; i++) { t = Math.pow(j / RR, 1.2); a = TAU * i / RA; v[k++] = Math.cos(a) * t; v[k++] = Math.sin(a) * t; v[k++] = t; v[k++] = 240 / 255 * L.smooth(0.3, 0.97, t); }
+    k = 0; for (j = 0; j < RR; j++) for (i = 0; i < RA; i++) { a = (i + 1) % RA; t = j * RA; ix[k++] = t + i; ix[k++] = t + a; ix[k++] = t + RA + a; ix[k++] = t + i; ix[k++] = t + RA + a; ix[k++] = t + RA + i; } return stat(v, ix);
+  }
+  function runGround(c) { var a = c.a, u = Pg.u; G.use(Pg); camera(Pg, c); gl.uniform4f(u.h, a[20], a[21], a[22], a[23]); gl.uniform4f(u.g, a[24], a[25], a[26], a[27]); gl.uniform4f(u.w, a[28], a[29], a[30], a[31]); G.bind(c.o); second(TL); buf(Bg); at(0, 4, 16, 0); solid(a[23]); tri(Bg.n); gl.enable(gl.BLEND); }
+  /* grunt z rzezba (L.engine.bump): zamiast gotowego rysunku wypuklosci kafel normalnych w dwoch skalach, oswietlony sloncem tej walki; woda i lod blyszcza */
+  function runGroundB(c) { var a = c.a, p = Pb[c.o.ty], u = p.u, s = L.orbit.sun, y = Math.max(0.36, s.y), l = Math.sqrt(s.x * s.x + y * y + s.z * s.z); G.use(p); camera(p, c); gl.uniform4f(u.h, a[20], a[21], a[22], a[23]); gl.uniform4f(u.g, a[24], a[25], a[26], a[27]); gl.uniform4f(u.w, a[28], a[29], a[30], a[30] / 5.3); gl.uniform4f(u.S, s.x / l, y / l, s.z / l, 0); G.bind(c.o.tx); second(c.o.tl); buf(Bg); at(0, 4, 16, 0); solid(a[23]); tri(Bg.n); gl.enable(gl.BLEND); }
+  var Pb = {}, GLINT = { talweg: 0.75, sellen: 0.5 }, FAR = { sellen: 0.7, karbon: 0.6 }; /* blask wody i lodu; sila rzezby w wiekszej skali */
+  function bumpGround(ty) {
+    var w = GLINT[ty], p = G.program(PR + 'attribute vec4 a; uniform vec4 g, w; varying vec2 t, q, r2; varying vec3 k, vw; void main(){ vec2 p = a.xy * g.x + e.xz; float y = -g.y - dot(p, p) / (2.0 * g.z); t = vec2(p.x + g.w, g.w - p.y) / (2.0 * g.w); vec2 o = floor(e.xz * w.z), o2 = floor(e.xz * w.w); q = vec2(p.x * w.z - o.x, o.y - p.y * w.z); r2 = vec2(p.x * w.w - o2.x, o2.y - p.y * w.w); float d = a.z * g.x; k = vec3(clamp(1.35 - sqrt(d * d + w.y) / 2600.0, 0.0, 1.0) * w.x * 1.35, a.w, ' + (FAR[ty] || 1.1).toFixed(2) + '); vw = vec3(-a.x, (e.y - y) / g.x, -a.y); gl_Position = pr(R * vec3(a.x * g.x, y - e.y, a.y * g.x)); }',
+      'uniform sampler2D s, r; uniform vec4 h; uniform vec4 S; varying highp vec2 t, q, r2; varying vec3 k; varying highp vec3 vw; void main(){ vec4 m = texture2D(s, t), d = texture2D(r, q), f = texture2D(r, r2); vec2 n = (d.xy - 0.5) * k.x + (f.xy - 0.5) * k.z;\n' +
+      ' n *= 1.0 - m.a * ' + (w ? '0.6' : '0.85') + '; /* spokojna woda; lawa swieci sama */\n' + ' vec3 c = m.rgb * clamp((S.y - n.x * S.x + n.y * S.z) / S.y, 0.4, 2.0) * (1.0 + (d.b - 0.5) * k.x * 0.45 + (f.b - 0.5) * 0.5);\n' +
+      (w ? ' vec3 H = normalize(S.xyz + normalize(vw)), N = normalize(vec3(-n.x * 0.35, 1.0, n.y * 0.35)); float i = max(0.0, dot(N, H)); i *= i; i *= i; i *= i; i *= i; i *= i; c += vec3(1.0, 0.95, 0.85) * (i * i * ' + w.toFixed(2) + ' * m.a * (1.0 - k.y) * (1.0 - k.y));\n' : '') +
+      ' gl_FragColor = vec4(mix(min(c, 1.0), h.rgb, k.y), 1.0) * h.a; }', ['a']); G.use(p); gl.uniform1i(p.u.r, 1); return p;
+  }
+  /* wolane pod przygotowaniem tekstur, po jednym programie na klatke; true = wlasnie cos powstalo */
+  function warmBump(ty) { if (ty === 'poszycie') { if (Pn) return false; Pn = models(true); return true; } if (Pb[ty]) return false; Pb[ty] = bumpGround(ty); return true; }
+  function ground(J, al, fine, hz, A, hor, GY, R, S, tile, TS) {
+    var c, a; if (L.engine.bump && J.tl && J.ok && Pb[J.ty]) { c = G.cmd(1, null); c.o = J; c.f = runGroundB; view(c); a = c.a; a[20] = hz[0] / 255; a[21] = hz[1] / 255; a[22] = hz[2] / 255; a[23] = al; a[24] = hor; a[25] = GY; a[26] = R; a[27] = S; a[28] = fine; a[29] = A * A; a[30] = 1 / TS; return; }
+    if (!TL) { TL = G.upload(tile(), true, true); sharp(4, TL); } c = G.cmd(1, null); c.o = J.tx; c.f = runGround; view(c); a = c.a; a[20] = hz[0] / 255; a[21] = hz[1] / 255; a[22] = hz[2] / 255; a[23] = al; a[24] = hor; a[25] = GY; a[26] = R; a[27] = S; a[28] = fine; a[29] = A * A; a[30] = 1 / TS; a[31] = 0;
+  }
+  var SH = []; /* tekstury ogladane pod ostrym katem */
+  function sharpAll(n) { var i; for (i = 0; i < SH.length; i++) if (SH[i].id && SH[i].g === gl) { gl.bindTexture(gl.TEXTURE_2D, SH[i].id); gl.texParameterf(gl.TEXTURE_2D, G.an.TEXTURE_MAX_ANISOTROPY_EXT, n); } G.bound = null; }
+  function sharp(n, t) { var x = G.an; if (t && SH.indexOf(t) < 0) SH.push(t); if (x) gl.texParameterf(gl.TEXTURE_2D, x.TEXTURE_MAX_ANISOTROPY_EXT, Math.min(n, G.anMax)); }
+  /* teren 2048^2 wchodzi na karte pasami, zeby zadna klatka nie stala; zwraca true, gdy caly jest na miejscu */
+  function load(J) {
+    var n = J.n, h = 256, k; if (J.tx && J.tx.g === gl && !J.px) return true; if (!J.px) { J.tx = G.upload(J.cv, true, 'm'); sharp(4, J.tx); J.cv.width = J.cv.height = 1; return true; }
+    if (!J.tx || J.tx.g !== gl) { J.tx = G.texture(n, n, true, 'm'); gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, n, n, 0, gl.RGBA, gl.UNSIGNED_BYTE, null); sharp(4, J.tx); J.up = 0; G.bound = null; return false; }
+    gl.activeTexture(gl.TEXTURE0); gl.bindTexture(gl.TEXTURE_2D, J.tx.id); G.bound = null; if (J.up < n) { gl.pixelStorei(gl.UNPACK_PREMULTIPLY_ALPHA_WEBGL, false); k = J.px.subarray(J.up * n * 4, (J.up + h) * n * 4); gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, J.up, n, h, gl.RGBA, gl.UNSIGNED_BYTE, k); J.up += h; G.st.tex++; return false; }
+    gl.generateMipmap(gl.TEXTURE_2D); J.px = null; return true;
+  }
+
+  /* ---------- statki ----------
+     Kolejnosc jak na Canvas: kazda scianka glowna ma jedna plaska glebie (srednia ze swoich wierzcholkow minus b), a jej poszycie i dzieci
+     te sama, wiec przy LEQUAL wygrywa narysowane pozniej. Rodzaj k.x: 0 scianka, 1 swiecaca, 2 pret, 3 linia poszycia, 4 jasne pole,
+     5 ciemne pole, 6 kreska na wierzchu; k.y: strona wlasnej scianki (0 obie, 1, 2 odwrotna); k.z: dziecko.
+     Bufor b.v jest wspolny, b.d (zmiana przy ruchu skrzydel) maja tylko modele, ktore sie ruszaja */
+  function mesh(m) {
+    var v = m.v, out = [], del = [], ix = [], pl = [], li = [], nv = 0, rad = 0, moves = false, bmax = 0, i, j, b, F, U, q, k, data, rt = null;
+    function shade(s, j) { var c = s.rgb, t = 0.22 + 0.9 * j / 23; return [Math.min(255, Math.round(c[0] * t + 6)), Math.min(255, Math.round(c[1] * t + 6)), Math.min(255, Math.round(c[2] * t + 14)), 255]; }
+    function plane(id, f, o) { /* normalna bez skracania i jej iloczyn z pierwszym wierzcholkiem */
+      var p = [], e = [], a = [], z, A = id[0] * 6, B = id[1] * 6, C = id[2] * 6, n; for (z = 0; z < 3; z++) { a.push(v[A + z] + v[A + 3 + z] * f); p.push(v[B + z] + v[B + 3 + z] * f - a[z]); e.push(v[C + z] + v[C + 3 + z] * f - a[z]); }
+      n = [(p[1] * e[2] - p[2] * e[1]) * o, (p[2] * e[0] - p[0] * e[2]) * o, (p[0] * e[1] - p[1] * e[0]) * o]; n.push(n[0] * a[0] + n[1] * a[1] + n[2] * a[2]); return n;
+    }
+    function both(id, o) { var a = plane(id, 0, o), c = plane(id, 1, o), z; for (z = 0; z < 4; z++) a.push(c[z] - a[z]); return a; }
+    function P6(j) { j *= 6; return [v[j], v[j + 1], v[j + 2], v[j + 3], v[j + 4], v[j + 5]]; }
+    function vert(p, o, c, kind, side, kid) { out.push([p[0], p[1], p[2], rt.b, o[0], o[1], o[2], o[3], rt.c[0], rt.c[1], rt.c[2], rt.n[0], rt.n[1], rt.n[2], rt.n[3], c, kind, side, kid]); del.push([p[3], p[4], p[5], o[4], o[5], o[6], o[7], rt.c[3], rt.c[4], rt.c[5], rt.n[4], rt.n[5], rt.n[6], rt.n[7]]); return nv++; }
+    function seg(A, B, c, kind, w, kid) { var j = vert(A, [B[0], B[1], B[2], w, B[3], B[4], B[5], 0], c, kind, 0, kid); vert(A, [B[0], B[1], B[2], -w, B[3], B[4], B[5], 0], c, kind, 0, kid); vert(B, [A[0], A[1], A[2], w, A[3], A[4], A[5], 0], c, kind, 0, kid); vert(B, [A[0], A[1], A[2], -w, A[3], A[4], A[5], 0], c, kind, 0, kid); return [j, j + 1, j + 2, j, j + 2, j + 3]; }
+    function add(list) { for (var z = 0; z < list.length; z++) { pl.push(list[z]); ix.push(list[z]); } }
+    function face(f, kid) {
+      var id = f.i, j, z, n, c, base, Q = f.q, A, B, D, t, side; if (f.w) { add(seg(P6(id[0]), P6(id[1]), shade(f.s, f.e ? 23 : 14), 2, f.w, kid)); return; }
+      n = both(id, 1); side = f.o ? f.o > 0 ? 1 : 2 : 0; c = [f.s.rgb[0], f.s.rgb[1], f.s.rgb[2], 255]; base = nv; for (j = 0; j < id.length; j++) vert(P6(id[j]), n, c, f.e ? 1 : 0, side, kid); for (j = 1; j < id.length - 1; j++) add([base, base + j, base + j + 1]);
+      if (Q) {
+        A = P6(id[0]); B = P6(id[1]); D = P6(id[2]); t = function (s, t) { var r = [], z; for (z = 0; z < 6; z++) r.push(A[z] + s * (B[z] - A[z]) + t * (D[z] - A[z])); return r; };
+        z = Math.sqrt((n[0] * n[0] + n[1] * n[1] + n[2] * n[2]) / (rt.n[0] * rt.n[0] + rt.n[1] * rt.n[1] + rt.n[2] * rt.n[2] || 1)) || 1; /* pole scianki wzgledem glownej */
+        var quads = function (a, col, kind) { var z, w, r; for (z = 0; z < a.length; z += 8) { r = nv; for (w = 0; w < 4; w++) vert(t(a[z + w * 2], a[z + w * 2 + 1]), n, col, kind, side, kid); pl.push(r, r + 1, r + 2, r, r + 2, r + 3); } };
+        if (Q.w) quads(Q.w, [255, 255, 255, 33], 4); for (j = 0; j < Q.s.length; j += 4) pl.push.apply(pl, seg(t(Q.s[j], Q.s[j + 1]), t(Q.s[j + 2], Q.s[j + 3]), [5, 9, 18, 158], 3, z, kid)); if (Q.v) quads(Q.v, [4, 7, 15, 179], 5);
+      }
+      if (f.k) for (j = 0; j < f.k.length; j++) face(f.k[j], 1);
+    }
+    function root(f) { var c = [0, 0, 0, 0, 0, 0], j, z; for (j = 0; j < f.i.length; j++) for (z = 0; z < 6; z++) c[z] += v[f.i[j] * 6 + z] / f.i.length; rt = { b: f.b || 0, c: c, n: f.w || !f.o ? f.w ? [0, 0, 0, 0, 0, 0, 0, 0] : both(f.i, 1) : both(f.i, f.o) }; rt.open = !f.w && !f.o; bmax = Math.max(bmax, Math.abs(rt.b)); return rt; }
+    for (i = 0; i < m.f.length; i++) { root(m.f[i]); q = nv; face(m.f[i], 0); if (rt.open) for (j = q; j < nv; j++) out[j][18] += 2; /* dwustronna: bez chowania */ }
+    for (i = 0; i < m.l.length; i++) { q = m.l[i]; k = L.hex(q[2]); rt = { b: 0, c: [0, 0, 0, 0, 0, 0], n: [0, 0, 0, 0, 0, 0, 0, 0] }; li.push.apply(li, seg(P6(q[0]), P6(q[1]), [k[0], k[1], k[2], 255], 6, q[3], 0)); }
+    for (i = 0; i < v.length; i += 6) { rad = Math.max(rad, Math.sqrt(v[i] * v[i] + v[i + 1] * v[i + 1] + v[i + 2] * v[i + 2]), L.len(v[i] + v[i + 3], v[i + 1] + v[i + 4], v[i + 2] + v[i + 5])); if (v[i + 3] || v[i + 4] || v[i + 5]) moves = true; }
+    if (nv > 65500) throw new Error('model za duzy dla WebGL: ' + nv); data = new ArrayBuffer(nv * 68); F = new Float32Array(data); U = new Uint8Array(data);
+    for (i = 0; i < nv; i++) { q = out[i]; for (b = 0; b < 15; b++) F[i * 17 + b] = q[b]; for (b = 0; b < 4; b++) U[i * 68 + 60 + b] = q[15][b]; for (b = 0; b < 3; b++) U[i * 68 + 64 + b] = q[16 + b]; }
+    b = stat(F, new Uint16Array(ix.concat(li, pl, li))); b.n1 = ix.length + li.length; b.n2 = pl.length + li.length; b.r = rad + bmax; b.d = null; if (moves) { F = new Float32Array(nv * 14); for (i = k = 0; i < nv; i++) for (j = 0; j < 14; j++) F[k++] = del[i][j]; b.d = stat(F, null); } return (m._g = b);
+  }
+  function of(m) { return m._g && m._g.g === gl ? m._g : mesh(m); }
+  function runModel(c) {
+    var a = c.a, b = c.o, p = Pn && G.plate && L.engine.bump ? Pn : Pm, u = p.u; G.use(p); if (p === Pn) { G.bind(G.plate); gl.uniform1f(u.ub, 0.7 * Math.sqrt(a[33] / 20)); } gl.uniformMatrix3fv(u.M, false, c.m); gl.uniform4f(u.P, a[9], a[10], a[11], a[12]); gl.uniform2f(u.D, a[16], a[17]); gl.uniform3f(u.o, a[13], a[14], a[15]); gl.uniform3f(u.l, a[20], a[21], a[22]); gl.uniform3f(u.h, a[23], a[24], a[25]); gl.uniform4f(u.s, a[26], a[27], a[28], a[29]); gl.uniform4f(u.w, a[30], a[31], a[32], a[33]); gl.uniform1f(u.f, a[34]);
+    buf(b); at(0, 4, 68, 0); at(1, 4, 68, 16); at(2, 3, 68, 32); at(3, 4, 68, 44); gl.vertexAttribPointer(4, 4, gl.UNSIGNED_BYTE, true, 68, 60); gl.vertexAttribPointer(5, 4, gl.UNSIGNED_BYTE, false, 68, 64);
+    if (b.d && a[26]) { gl.bindBuffer(gl.ARRAY_BUFFER, b.d.v); at(6, 3, 56, 0); at(7, 4, 56, 12); at(8, 3, 56, 28); at(9, 4, 56, 40); } else for (var i = 6; i < 10; i++) { gl.disableVertexAttribArray(i); gl.vertexAttrib4f(i, 0, 0, 0, 0); }
+    gl.enable(gl.DEPTH_TEST); gl.depthRange(a[35], a[36]); if (a[28] < 0.99) { gl.colorMask(false, false, false, false); tri(b.n1); gl.colorMask(true, true, true, true); } /* przezroczysty statek: najpierw sama glebia, zeby nie bylo widac wnetrza */
+    if (a[32] > 0) tri(b.n2, b.n1); else tri(b.n1); gl.disable(gl.DEPTH_TEST); if (!b.d || !a[26]) for (i = 6; i < 10; i++) gl.enableVertexAttribArray(i);
+  }
+  function model(m, ox, oy, oz, ax, ay, az, bx, by, bz, ex, ey, ez, sc, flap, flash, alpha, l, hi) {
+    var b = of(m), v = m.v, i, q, z, x, y, f, c, a, hx, hy, hz, r = b.r * sc, px = sc / oz * V.f; if (oz < r + 1) for (i = 0; i < v.length; i += 6) if (oz + (v[i] + v[i + 3] * flap) * az + (v[i + 1] + v[i + 4] * flap) * bz + (v[i + 2] + v[i + 5] * flap) * ez < 1) return false; /* tak samo jak Canvas: statek tuz przy oku znika */
+    c = G.cmd(1, null); c.f = runModel; c.o = b; a = c.a; a[0] = ax; a[1] = ay; a[2] = az; a[3] = bx; a[4] = by; a[5] = bz; a[6] = ex; a[7] = ey; a[8] = ez; screen(a, Math.max(0.5, oz - r * 1.05), oz + r * 1.05); a[13] = ox; a[14] = oy; a[15] = oz; a[20] = l.x; a[21] = l.y; a[22] = l.z;
+    q = Math.sqrt(ox * ox + oy * oy + oz * oz); hx = l.x - ox / q; hy = l.y - oy / q; hz = l.z - oz / q; q = Math.sqrt(hx * hx + hy * hy + hz * hz) || 1; a[23] = hx / q; a[24] = hy / q; a[25] = hz / q; a[26] = flap; a[27] = flash; a[28] = alpha; a[29] = hi ? 1 : 0; a[30] = px; a[31] = V.s; a[32] = hi && L.q.tex && m.tx && flash <= 0.72 ? L.clamp((px * V.s / m.tx - 0.16) / 0.3, 0, 1) : 0; a[33] = sc; a[34] = V.f;
+    q = 0.9 * (1 - slice / 40); if (slice < 39) slice++; a[35] = q - 0.0225; a[36] = q; /* kolejny statek jest blizej, wiec dostaje blizszy wycinek glebi */
+    if (m.g.length) { L.add(); for (i = 0; i < m.g.length; i++) { f = m.g[i]; if (f[3] && ez * f[3] > sc * 0.3) continue; q = f[0] * 6; x = v[q] + v[q + 3] * flap; y = v[q + 1] + v[q + 4] * flap; z = v[q + 2] + v[q + 5] * flap; q = oz + x * az + y * bz + z * ez; L.glow(V.cx + (ox + x * ax + y * bx + z * ex) / q * V.f, V.cy - (oy + x * ay + y * by + z * ey) / q * V.f, Math.max(1.6, f[1] * sc / q * V.f), f[2], alpha * 0.95, false); } L.norm(); }
+    return true;
+  }
+  /* po jednym modelu na klatke, zanim beda potrzebne */
+  function warmModel() { var k, m; for (k in L.models) { m = L.models[k]; if (!m || !m.v) continue; if (!m._g || m._g.g !== gl) { mesh(m); return true; } if (L.q.hi) { if (m.make) { m.hi = m.make(); m.make = null; return true; } if (m.hi && (!m.hi._g || m.hi._g.g !== gl)) { mesh(m.hi); return true; } } } return false; }
+
+  function leftModels() { var k, m, n = 0, r = 0; for (k in L.models) { m = L.models[k]; if (!m || !m.v) continue; n++; if (m._g && m._g.g === gl && (!L.q.hi || !m.make && (!m.hi || m.hi._g && m.hi._g.g === gl))) r++; } return n ? r / n : 1; }
+
+  /* ---------- miasta ----------
+     grunt: siatka 16 x 16 kafli, kazdy ze swoim progiem gasniecia. Bryly: jeden bufor, wiersz arkusza elewacji i wysokosc wybiera program.
+     Rodzaje b.w: 0 sciana i dach, 1 walec zwrocony do kamery, 2 kopula, 3 tor, 4 swiatlo toru, 5 podpora */
+  var GN = 16, RT = 330;
+  function cityUp(g, S, O, at3, domes) { /* po przygotowaniu: obrazy na karte, plotna oddane. Po jednym na wywolanie; true, gdy miasto jest w calosci */
+    var o = g.o, v, ix, i, j, k, x, z, x1, z1, t, c = g.up, O2, y; if (g.gl && g.gl.g === gl) return true;
+    if (!S.glat || S.glat.g !== gl) { i = S.gn = (S.gn || 0) + 1; O2 = S.gs = S.gs || L.mk(1024, 1024); y = O2.getContext('2d'); if (i === 1) y.drawImage(at3, 0, 0); if (i <= domes.length) { y.drawImage(domes[i - 1], (i - 1) * 128, 768); return false; } /* iOS maluje kopule dopiero przy pierwszym uzyciu, po 40 ms: wszystkie naraz zatrzymywaly mape na 0,4 s */
+      S.glat = G.upload(O2, true); sharp(4); z0(O2); S.gs = null; S.gn = 0; return false; }
+    if (!o.X) { o.X = O.CITY[o.k][0]; o.Z = O.CITY[o.k][1]; }
+    if (!c || c.g !== gl) { c = g.up = { g: gl, t: null, lit: G.upload(g.cv, true), dark: null, b: null }; sharp(4, c.lit); return false; }
+    if (!c.dark) { c.dark = G.upload(g.dark, true); sharp(4, c.dark); return false; }
+    v = []; ix = []; for (j = 0; j < GN; j++) for (i = 0; i < GN; i++) { t = o.thr[j * GN + i]; x = i / GN; z = j / GN; k = v.length / 6; for (c = 0; c < 4; c++) { x1 = x + (c === 1 || c === 2 ? 1 / GN : 0); z1 = z + (c > 1 ? 1 / GN : 0); y = [o.X - RT + x1 * 2 * RT, o.Z - RT + z1 * 2 * RT]; v.push(y[0], O.gy(y[0], y[1]), y[1], x1, z1, t); } ix.push(k, k + 1, k + 2, k, k + 2, k + 3); }
+    c = g.up; c.t = stat(new Float32Array(v), new Uint16Array(ix)); c.b = solids(o, O); (g.m || []).forEach(z0); z0(g.cv); z0(g.dark); g.m = null; g.gl = c; g.up = null; return true;
+  }
+  function z0(c) { if (c) c.width = c.height = 1; }
+  function cityOff(S) { var i, c; if (!S) return; for (i = 0; i < S.g.length; i++) if (S.g[i] && (c = S.g[i].gl || S.g[i].up)) { G.free(c.lit); G.free(c.dark); toss(c.t); toss(c.b); S.g[i].gl = S.g[i].up = null; } if (S.glat) G.free(S.glat); S.glat = null; z0(S.gs); S.gs = null; S.gn = 0; }
+  function solids(o, O) {
+    var v = [], ix = [], nv = 0, a = o.items.slice(), i, it, x, z, y, h1, ph, n13 = -1, n30 = -1, b; function rank(q) { return q.big || q.seg ? 1e6 : q.h; } a.sort(function (p, q) { return rank(q) - rank(p); });
+    function vert(ox, oz, yy, kind, u, w, side, fl) { v.push(x, z, y, it.thr, ox, oz, yy, kind, u / 1024, w / 1024, side, h1, ph, fl); return nv++; }
+    function quad(p, kind, r, side, fl) { /* p: cztery rogi [ox, oz, y], r: wycinek arkusza [x, y, w, h], rogi w kolejnosci lewy gorny, prawy gorny, prawy dolny, lewy dolny */
+      var k = nv, e = 0.5; vert(p[0][0], p[0][1], p[0][2], kind, r[0] + e, r[1] + e, side, fl); vert(p[1][0], p[1][1], p[1][2], kind, r[0] + r[2] - e, r[1] + e, side, fl); vert(p[2][0], p[2][1], p[2][2], kind, r[0] + r[2] - e, r[1] + r[3] - e, side, fl); vert(p[3][0], p[3][1], p[3][2], kind, r[0] + e, r[1] + r[3] - e, side, fl); ix.push(k, k + 1, k + 2, k, k + 2, k + 3);
+    }
+    function line(A, B, kind, w) { /* A, B: [x, z, y] w swiecie */
+      var k = nv, j, P, Q, sx = x, sz = z, sy = y; for (j = 0; j < 4; j++) { P = j < 2 ? A : B; Q = j < 2 ? B : A; x = P[0]; z = P[1]; y = P[2]; vert(Q[0], Q[1], Q[2], kind, w * 1024, 0, j % 2 ? -1 : 1, 0); } ix.push(k, k + 1, k + 2, k, k + 2, k + 3); x = sx; z = sz; y = sy;
+    }
+    for (i = 0; i < a.length; i++) {
+      it = a[i]; if (n30 < 0 && rank(it) < 30) n30 = ix.length; if (n13 < 0 && rank(it) < 13) n13 = ix.length; x = o.X + it.x; z = o.Z + it.z; y = O.gy(x, z); h1 = (it.x * 7.3 + it.z * 3.1 + 900) % 1; ph = it.x * 1.7 + it.z;
+      if (it.seg) { b = it.seg; b = [[o.X + b[0], o.Z + b[1]], [o.X + b[2], o.Z + b[3]]]; b[0].push(O.gy(b[0][0], b[0][1]) + 25); b[1].push(O.gy(b[1][0], b[1][1]) + 25); line(b[1], [b[1][0], b[1][1], b[1][2] - 25], 5, 2); line(b[0], b[1], 3, 7); line(b[0], b[1], 4, 1.7); continue; }
+      if (it.dome) { b = it.dome / 60; quad([[-64 * b, 0, 66 * b], [64 * b, 0, 66 * b], [64 * b, 0, -62 * b], [-64 * b, 0, -62 * b]], 2, [0, 768, 128, 128], 0, 0); continue; }
+      it.st.forEach(function (s, j) {
+        var y0 = s[0], y1 = s[0] + s[1], hw = s[2], hd = s[3], f = s[4], fl = (it.big ? 1 : 0) + (j ? 2 : 0), wide, c = it.c, n = it.s, e, q, sd;
+        if (it.cyl) { wide = hw * 1.5 > s[1]; f = wide ? f % 3 : 10 + f % 3; quad([[-hw, 0, y1], [hw, 0, y1], [hw, hw, y0], [-hw, hw, y0]], 1, wide ? [f * 192, 192, 192, 64] : [f * 64, 0, 64, 192], 0, fl); q = it.big ? 4 : 3 + f % 3; quad([[-hw, -hw, y1], [hw, -hw, y1], [hw, hw, y1], [-hw, hw, y1]], 1, [576 + q * 64, 192, 64, 64], 0, fl); return; }
+        wide = Math.max(hw, hd) * 1.5 > s[1]; q = wide ? [f % 3 * 192, 192, 192, 64] : [f % 10 * 64, 0, 64, 192]; for (sd = -1; sd < 2; sd += 2) { /* cztery sciany; strona od slonca jasniejsza */
+          e = [c * hw * sd, n * hw * sd]; quad([[e[0] - n * hd, e[1] + c * hd, y1], [e[0] + n * hd, e[1] - c * hd, y1], [e[0] + n * hd, e[1] - c * hd, y0], [e[0] - n * hd, e[1] + c * hd, y0]], 0, q, e[0] * -0.707 + e[1] * 0.707 > 0 ? 0 : 1, fl);
+          e = [-n * hd * sd, c * hd * sd]; quad([[e[0] - c * hw, e[1] - n * hw, y1], [e[0] + c * hw, e[1] + n * hw, y1], [e[0] + c * hw, e[1] + n * hw, y0], [e[0] - c * hw, e[1] - n * hw, y0]], 0, q, e[0] * -0.707 + e[1] * 0.707 > 0 ? 0 : 1, fl);
+        }
+        quad([[c * hw - n * hd, n * hw + c * hd, y1], [-c * hw - n * hd, -n * hw + c * hd, y1], [-c * hw + n * hd, -n * hw - c * hd, y1], [c * hw + n * hd, n * hw - c * hd, y1]], 0, [576 + f % 3 * 64, 192, 64, 64], 0, fl);
+      });
+    }
+    if (nv > 65500) throw new Error('miasto za duze dla WebGL: ' + nv); b = stat(new Float32Array(v), new Uint16Array(ix)); b.n13 = n13 < 0 ? ix.length : n13; b.n30 = n30 < 0 ? ix.length : n30; return b;
+  }
+  function runTiles(c) { var a = c.a, u = Pk.u; G.use(Pk); camera(Pk, c); gl.uniform4f(u.w, a[20], a[21], a[22], a[23]); G.bind(c.o.lit); second(c.o.dark); buf(c.o.t); at(0, 3, 24, 0); at(1, 3, 24, 12); tri(c.o.t.n); }
+  function runSolids(c, pre) {
+    var a = c.a, u = Pc.u, b = c.o.b; G.use(Pc); camera(Pc, c); gl.uniform4f(u.w, a[20], a[21], a[22], a[23]); gl.uniform4f(u.q, a[24], a[25], a[26], a[27]); gl.uniform2f(u.h, a[28], a[29]); G.bind(c.t); buf(b); at(0, 4, 56, 0); at(1, 4, 56, 16); at(2, 2, 56, 32); at(3, 4, 56, 40);
+    gl.enable(gl.DEPTH_TEST); if (pre) gl.depthRange(1 - (a[30] + 1) / 4, 1 - a[30] / 4); else gl.depthRange(1 - 0.03 * (a[30] + 1), 1 - 0.03 * a[30]); tri(a[31]); gl.disable(gl.DEPTH_TEST);
+  }
+  function city(S, g, on, al, t, hit, D, zc) {
+    var c = G.cmd(1, null), a, h = L.hex(S.P.acc), f = S.fade; view(c); c.f = runTiles; c.o = g.gl; a = c.a; a[20] = on; a[21] = on > 0 ? al : 0; a[22] = D > 1000 && S.q > 1 && on > 0 ? L.clamp((D - 1000) / 3200, 0, 0.3) : 0; a[23] = f;
+    c = G.cmd(1, null); view(c, Math.max(8, zc - 480), Math.max(200, zc + 480)); c.f = runSolids; c.o = g.gl; c.t = S.glat; a = c.a; a[20] = on; a[21] = al; a[22] = t; a[23] = hit ? 1 : 0; a[24] = h[0] / 255; a[25] = h[1] / 255; a[26] = h[2] / 255; a[27] = f; a[28] = V.f; a[29] = 0; a[30] = Math.min(2, zn++); a[31] = D > 2300 ? g.gl.b.n30 : D > 1500 ? g.gl.b.n13 : g.gl.b.n;
+  }
+
+  /* ---------- osady i drogi miedzy nimi (net.js) ----------
+     jeden bufor i jeden obraz. a: srodek x, y, z i rodzaj + 4 * numer miasta; b: odsuniecie x, z (wiezyczka: w bok i w gore, droga: jej kierunek) i miejsce na obrazie (droga: strona).
+     rodzaj 0 = osada, 1 = droga (swiatlo dodawane; w pikselach ta sama grubosc co linie na Canvas), 2 = wiezyczka obrocona do gracza */
+  function netUp(D, O) {
+    var v = [], ix = [], n = 0, i, j, k, q, p, c, s, u, w, x, z, dx, dz, l; function vert(x, y, z, kind, ox, oz, u, w) { v.push(x, y, z, kind, ox, oz, u, w); return n++; } function quad() { ix.push(n - 4, n - 3, n - 2, n - 4, n - 2, n - 1); }
+    for (i = 0; i < D.r.length; i++) { q = D.r[i]; p = q.p; l = p.length / 2; for (j = 0; j < l; j++) { k = Math.max(0, j - 1) * 2; c = Math.min(l - 1, j + 1) * 2; dx = p[c] - p[k]; dz = p[c + 1] - p[k + 1]; s = L.len(dx, dz, 0) || 1; dx /= s; dz /= s; x = p[j * 2]; z = p[j * 2 + 1]; s = O.gy(x, z); vert(x, s, z, 1 + q.g * 4, dx, dz, 1, 0); vert(x, s, z, 1 + q.g * 4, dx, dz, -1, 0); if (j) ix.push(n - 4, n - 3, n - 1, n - 4, n - 1, n - 2); } }
+    for (i = 0; i < D.t.length; i++) { q = D.t[i]; c = Math.cos(q.a) * q.r; s = Math.sin(q.a) * q.r; u = q.v % 2 / 4; w = (q.v >> 1) / 2; j = q.g * 4; /* kazdy rog lezy na gruncie, ktory opada razem z krzywizna planety */
+      k = function (ox, oz, uu, ww) { vert(q.x, O.gy(q.x + ox, q.z + oz), q.z, j, ox, oz, uu, ww); }; k(-c + s, -s - c, u, w); k(c + s, s - c, u + 0.25, w); k(c - s, s + c, u + 0.25, w + 0.5); k(-c - s, -s + c, u, w + 0.5); quad(); }
+    for (i = 0; i < D.t.length; i++) { q = D.t[i]; for (j = 0; j < q.w.length; j += 5) { x = q.w[j]; z = q.w[j + 1]; k = O.gy(x, z); c = q.g * 4 + 2; u = (640 + q.w[j + 4] * 96) / 1024; s = q.w[j + 3]; l = q.w[j + 2]; vert(x, k, z, c, -s, l, u, 8 / 512); vert(x, k, z, c, s, l, u + 40 / 1024, 8 / 512); vert(x, k, z, c, s, 0, u + 40 / 1024, 248 / 512); vert(x, k, z, c, -s, 0, u, 248 / 512); quad(); } }
+    D.gl = { g: gl, b: stat(new Float32Array(v), new Uint16Array(ix)), t: G.upload(D.cv, true), k: new Float32Array(3) }; sharp(4, D.gl.t);
+  }
+  function netOff(D) { if (D.gl) { G.free(D.gl.t); toss(D.gl.b); } D.gl = null; }
+  function runNet(c) { var a = c.a, u = Pu.u; G.use(Pu); camera(Pu, c); gl.uniform4f(u.w, a[20], a[21], a[22], a[29]); gl.uniform3f(u.g, a[23], a[24], a[25]); gl.uniform3f(u.q, a[26], a[27], a[28]); G.bind(c.o.t); buf(c.o.b); at(0, 4, 32, 0); at(1, 4, 32, 16); tri(c.o.b.n); }
+  function net(D, al, hor) { var c = G.cmd(1, null), a = c.a, k = D.gl.k, h = D.gl.h || (D.gl.h = L.hex(D.st)); view(c); c.f = runNet; c.o = D.gl; a[20] = al; a[21] = hor; a[22] = V.f * V.s; a[23] = k[0]; a[24] = k[1]; a[25] = k[2]; a[26] = h[0] / 255; a[27] = h[1] / 255; a[28] = h[2] / 255; a[29] = V.s; }
+
+  /* ---------- poswiata miast ----------
+     miasta rysuja sie drugi raz do malego obrazu (polowa bokow), potem: cwierc z kwadratem jasnosci, trzy zmniejszenia i skladanie z powrotem */
+  var BL = null, bw = 0, bh = 0, BO = { on: false, a: 0, c0: 0, c1: 0, x: 0, y: 0, w: 0, h: 0 };
+  function target(w, h, depth) { var t = { w: w, h: h, t: G.texture(w, h, false, false), f: gl.createFramebuffer(), d: null }; gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, w, h, 0, gl.RGBA, gl.UNSIGNED_BYTE, null); gl.bindFramebuffer(gl.FRAMEBUFFER, t.f); gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, t.t.id, 0); if (depth) { t.d = gl.createRenderbuffer(); gl.bindRenderbuffer(gl.RENDERBUFFER, t.d); gl.renderbufferStorage(gl.RENDERBUFFER, gl.DEPTH_COMPONENT16, w, h); gl.framebufferRenderbuffer(gl.FRAMEBUFFER, gl.DEPTH_ATTACHMENT, gl.RENDERBUFFER, t.d); } if (gl.checkFramebufferStatus(gl.FRAMEBUFFER) !== gl.FRAMEBUFFER_COMPLETE && !gl.isContextLost()) throw new Error('obraz pomocniczy nie dziala'); gl.bindFramebuffer(gl.FRAMEBUFFER, null); G.bound = null; return t; }
+  function untarget() { if (BL) BL.forEach(function (t) { G.free(t.t); gl.deleteFramebuffer(t.f); if (t.d) gl.deleteRenderbuffer(t.d); }); BL = null; }
+  function targets(W, H) { var i, k = Math.max(2, Math.min(3.9, Math.sqrt(W * H / 260000))); untarget(); bw = W; bh = H; BL = [target(Math.ceil(W / k), Math.ceil(H / k), true)]; for (i = 1; i < 5; i++) BL.push(target(Math.ceil(W / (2 << i)), Math.ceil(H / (2 << i)), false)); } /* zrodlo najwyzej okolo 260 tysiecy pikseli; promien rozmycia zalezy od nastepnych obrazow, wiec sie nie zmienia */
+  function copy(from, to, k, sq) { /* to = null: na ekran */
+    G.use(Pq); gl.uniform2f(Pq.u.k, k, sq); G.bind(from.t); gl.bindBuffer(gl.ARRAY_BUFFER, Qb.v); at(0, 2, 8, 0); gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4); G.st.dc++;
+  }
+  function cut(w, h) { var x = Math.floor(BO.x * w), y = Math.floor(BO.y * h); gl.scissor(x, y, Math.ceil((BO.x + BO.w) * w) - x, Math.ceil((BO.y + BO.h) * h) - y); }
+  function into(t, clear) { gl.bindFramebuffer(gl.FRAMEBUFFER, t.f); gl.viewport(0, 0, t.w, t.h); if (clear) { gl.disable(gl.SCISSOR_TEST); gl.clear(clear); } gl.enable(gl.SCISSOR_TEST); cut(t.w, t.h); } /* czyscimy caly obraz, nie wycinek: wtedy karta nie wczytuje starej zawartosci */
+  function before() {
+    var i; slice = 0; zn = 0; if (!BO.on) return; if (!BL || bw !== gl.canvas.width || bh !== gl.canvas.height) targets(gl.canvas.width, gl.canvas.height);
+    gl.clearColor(0, 0, 0, 1); gl.depthMask(true); into(BL[0], gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT); gl.disable(gl.DEPTH_TEST); G.run(BO.c0, BO.c1, true);
+    gl.disable(gl.BLEND); for (i = 1; i < 5; i++) { into(BL[i], gl.COLOR_BUFFER_BIT); copy(BL[i - 1], BL[i], 1, i === 1 ? 1 : 0); } gl.enable(gl.BLEND); for (i = 3; i > 0; i--) { into(BL[i]); copy(BL[i + 1], BL[i], [0, 0.62, 0.85, 1][i], 0); } gl.disable(gl.SCISSOR_TEST); BO.on = false;
+  }
+  function runBloom(c) { gl.enable(gl.SCISSOR_TEST); cut(gl.canvas.width, gl.canvas.height); copy(BL[1], null, c.a[20], 0); gl.disable(gl.SCISSOR_TEST); }
+  function bloomFrom() { BO.c0 = G.count(); }
+  function bloomTo(vis, a) { /* prostokat, w ktorym sa miasta, z zapasem na lune */
+    var i, j, o, p, x0 = 1e9, y0 = 1e9, x1 = -1e9, y1 = -1e9, m = 70 * V.u, full = false, c; BO.c1 = G.count();
+    for (i = 0; i < vis.length; i++) { o = vis[i].g.o; for (j = 0; j < 8; j++) { p = L.toCam(o.X + (j & 1 ? RT : -RT), L.orbit.gy(o.X, o.Z) + (j & 4 ? 230 : -10), o.Z + (j & 2 ? RT : -RT)); if (p.z < 30) { full = true; continue; } x0 = Math.min(x0, p.sx); x1 = Math.max(x1, p.sx); y0 = Math.min(y0, p.sy); y1 = Math.max(y1, p.sy); } }
+    if (full) { x0 = y0 = 0; x1 = V.W; y1 = V.H; } x0 = L.clamp(x0 - m, 0, V.W); x1 = L.clamp(x1 + m, 0, V.W); y0 = L.clamp(y0 - m, 0, V.H); y1 = L.clamp(y1 + m, 0, V.H); if (x1 - x0 < 4 || y1 - y0 < 4) return;
+    BO.on = true; BO.x = x0 / V.W; BO.w = (x1 - x0) / V.W; BO.y = 1 - y1 / V.H; BO.h = (y1 - y0) / V.H; c = G.cmd(1, null); c.f = runBloom; c.a[20] = a;
+  }
+
+  /* program statkow. bump: kafel poszycia jako wypuklosci, rzutowany wzdluz najblizszej osi modelu; swiatlo liczy sie wtedy w kazdym pikselu, a z daleka kafel sam sie wygladza */
+  function models(bump) {
+    return G.program('uniform mat3 M; uniform vec3 o, l, h; uniform vec4 P, s, w; uniform vec2 D; uniform float f; attribute vec4 a, b; attribute vec3 m; attribute vec4 n, c, k; attribute vec3 da; attribute vec4 db; attribute vec3 dm; attribute vec4 dn; varying vec4 v;' + (bump ? ' uniform float ub; varying vec4 K; varying vec2 uv; varying vec3 lt, ht;' : '') + '\n' +
+      'void hide(){ v = vec4(0.0); gl_Position = vec4(2.0, 2.0, 2.0, 1.0); }\n' +
+      'void main(){ ' + (bump ? 'K = vec4(0.0); uv = vec2(0.0); lt = ht = vec3(0.0); ' : '') + 'bool fl = s.y > 0.72, open = k.z > 1.5; float x = k.x, q0 = w.w * w.w, z0 = o.z + (M * (m + dm * s.x)).z; vec4 n1 = n + dn * s.x; float hr = dot(M * n1.xyz, o) + q0 * n1.w; if (x < 5.5 && hr > 0.0 && !open || fl && mod(k.z, 2.0) > 0.5) { hide(); return; }\n' +
+      'vec3 C = o + M * (a.xyz + da * s.x); float d0 = clamp(D.x + D.y / max(0.01, z0 - a.w * w.w), -1.0, 1.0), ho = 0.0; vec4 q = c, b1 = b + db * s.x; vec3 N = vec3(0.0); bool own = x < 1.5 || x > 3.5 && x < 5.5;\n' +
+      'if (own) { N = M * b1.xyz; ho = dot(N, o) + q0 * b1.w; if (k.y > 0.5 && ho * (k.y > 1.5 ? -1.0 : 1.0) > 0.0) { hide(); return; } }\n' +
+      'if (x < 1.5) { float i = 1.0; if (x < 0.5) { N = normalize(N); if (ho > 0.0) N = -N; float d = dot(N, l); i = 0.36 + 0.64 * max(0.0, d) + 0.14 * abs(N.z); if (s.w > 0.5) { float g = dot(N, h); i = i * 0.98 + 0.02; if (g > 0.8 && d > 0.0) { g = (g - 0.8) * 5.0; i += g * g * g * 0.5; } } i = clamp(floor(i * 23.0 + 0.5) / 23.0, 0.0, 1.0); }\n' +
+      'q = fl ? vec4(0.949, 0.984, 1.0, 1.0) : vec4(min(vec3(1.0), c.rgb * (0.22 + 0.9 * i) + vec3(0.0235, 0.0235, 0.0549)), 1.0); ' + (bump ? 'if (x < 0.5 && !fl) { vec3 A = abs(b.xyz), T1, B1; if (A.x > A.y && A.x > A.z) { uv = a.zy; T1 = vec3(0.0, 0.0, 1.0); B1 = vec3(0.0, 1.0, 0.0); } else if (A.y > A.z) { uv = a.xz; T1 = vec3(1.0, 0.0, 0.0); B1 = vec3(0.0, 0.0, 1.0); } else { uv = a.xy; T1 = vec3(1.0, 0.0, 0.0); B1 = vec3(0.0, 1.0, 0.0); } uv *= ub; T1 = M * T1; B1 = M * B1; T1 = normalize(T1 - N * dot(N, T1)); B1 = normalize(B1 - N * dot(N, B1)); lt = vec3(dot(T1, l), dot(B1, l), dot(N, l)); ht = vec3(dot(T1, h), dot(B1, h), dot(N, h)); K = vec4(c.rgb, 0.37 + 0.14 * abs(N.z)); } ' : '') + 'v = q * s.z; gl_Position = vec4(C.x / C.z * P.x + P.z, C.y / C.z * P.y + P.w, d0, 1.0); return; }\n' +
+      'vec2 p = C.xy / C.z; if (x > 2.5 && x < 5.5) { float A = abs(x < 3.5 ? hr * abs(b.w) : ho) * w.w * f * f * w.y * w.y / (z0 * z0 * z0); q.a *= fl || A < (x > 4.5 ? 700.0 : 260.0) ? 0.0 : w.z * min(1.0, A / 900.0); if (q.a <= 0.0) { hide(); return; } }\n' +
+      'if (!own) { vec3 E = o + M * (b.xyz + db.xyz * s.x); vec2 d = E.xy / E.z - p; float j = length(d), W = abs(b.w), r = x < 2.5 ? max(0.6, W * w.x) : x < 3.5 ? clamp(w.x * 0.0085, 0.55, 1.7) : max(0.7, W * w.x); d = j > 0.000001 ? d / j : vec2(1.0, 0.0); p += vec2(-d.y, d.x) * (b.w < 0.0 ? -1.0 : 1.0) * r * 0.5 / f; if (x < 2.5 && fl) q = vec4(0.949, 0.984, 1.0, 1.0); }\n' +
+      'v = vec4(q.rgb * q.a, q.a) * s.z; gl_Position = vec4(p.x * P.x + P.z, p.y * P.y + P.w, x > 5.5 ? -1.0 : d0, 1.0); }', bump ? 'uniform sampler2D pl; varying vec4 v, K; varying vec2 uv; varying vec3 lt, ht; void main(){ if (K.w < 0.1) { gl_FragColor = v; return; } vec4 x = texture2D(pl, uv); vec3 n = normalize(vec3((0.5 - x.xy) * 1.15, 1.0)); float d = dot(n, lt), g = max(0.0, dot(n, ht)), i = K.w + 0.66 * max(0.0, d) + 0.16 * min(0.0, d); g *= g; g *= g; g *= g; i += g * g * 0.26 * step(0.0, lt.z); g *= g; g *= g; vec3 c = K.rgb * (0.22 + 0.9 * i) * (0.8 + 0.4 * x.b) + vec3(0.0235, 0.0235, 0.0549) + vec3(0.85, 0.92, 1.0) * (g * x.a * 0.4 * step(0.0, lt.z)); gl_FragColor = vec4(min(c, 1.0), 1.0) * v.a; }' :
+      'varying vec4 v; void main(){ gl_FragColor = v; }', ['a', 'b', 'm', 'n', 'c', 'k', 'da', 'db', 'dm', 'dn']);
+  }
+
+  /* ---------- programy ---------- */
+  L.glParts = function (g) {
+    if (g.gl.getParameter(g.gl.MAX_VERTEX_ATTRIBS) < 10) throw new Error('za malo atrybutow'); G = g; gl = g.gl; slice = 0; BL = null; TL = null; Bt = {}; G.an = gl.getExtension('EXT_texture_filter_anisotropic') || gl.getExtension('WEBKIT_EXT_texture_filter_anisotropic'); G.anMax = G.an ? gl.getParameter(G.an.MAX_TEXTURE_MAX_ANISOTROPY_EXT) || 1 : 1;
+    Ps = g.program(PR + 'attribute vec3 a; attribute vec2 b; varying vec2 t; void main(){ t = b; gl_Position = pr(R * a); }', 'uniform sampler2D s; uniform float k; varying highp vec2 t; void main(){ gl_FragColor = vec4(texture2D(s, t).rgb, 1.0) * k; }', ['a', 'b']);
+    Pt = g.program(PR + 'attribute vec3 a, b; uniform vec4 k; uniform float low; varying vec4 v; void main(){ vec3 c = R * a; float z = 0.75 + b.z * 1.15; v = vec4(b.z > 0.5 ? vec3(0.984, 0.992, 1.0) : b.z > 0.16 ? vec3(0.725, 0.796, 0.91) : vec3(0.498, 0.576, 0.722), 1.0) * k.z; if (c.z < 0.3 || a.y < low) { gl_Position = vec4(2.0, 2.0, 2.0, 1.0); return; } gl_Position = vec4(c.x / c.z * P.x + P.z + b.x * z * k.x, c.y / c.z * P.y + P.w - b.y * z * k.y, 0.0, 1.0); }', 'varying vec4 v; void main(){ gl_FragColor = v; }', ['a', 'b']);
+    /* h: barwa mgly i krycie; g: horyzont, G, R, S; w: sila rzezby, wysokosc do kwadratu, 1 / bok kafla */
+    Pg = g.program(PR + 'attribute vec4 a; uniform vec4 g, w; varying vec2 t, q; varying vec2 k; void main(){ vec2 p = a.xy * g.x + e.xz; float y = -g.y - dot(p, p) / (2.0 * g.z); t = vec2(p.x + g.w, g.w - p.y) / (2.0 * g.w); vec2 o = floor(e.xz * w.z); q = vec2(p.x * w.z - o.x, o.y - p.y * w.z); float d = a.z * g.x; k = vec2(clamp(1.35 - sqrt(d * d + w.y) / 2100.0, 0.0, 1.0) * w.x, a.w); gl_Position = pr(R * vec3(a.x * g.x, y - e.y, a.y * g.x)); }',
+      'uniform sampler2D s, r; uniform vec4 h; varying highp vec2 t, q; varying vec2 k; void main(){ vec3 c = texture2D(s, t).rgb; vec4 d = texture2D(r, q) * k.x; c = c * (1.0 - d.a) + d.rgb; gl_FragColor = vec4(mix(c, h.rgb, k.y), 1.0) * h.a; }', ['a']);
+    Pm = models(false); Pn = null; Pb = {}; G.plate = null;
+    /* w: ile miasta zyje, jasnosc, dodatek z daleka, krycie calosci */
+    Pk = g.program(PR + 'attribute vec3 a, b; uniform vec4 w; varying vec2 t; varying vec4 k; void main(){ t = b.xy; float q = clamp((w.x - b.z) * 11.0 + 1.0, 0.0, 1.0) * w.y; k = vec4(q, q < 1.0 ? 1.0 : 0.0, q * w.z, w.w); gl_Position = pr(R * (a - e)); }',
+      'uniform sampler2D s, r; varying highp vec2 t; varying vec4 k; void main(){ vec4 l = texture2D(s, t), c = l * k.x + texture2D(r, t) * k.y * (1.0 - l.a * k.x); c.rgb += l.rgb * k.z; gl_FragColor = c * k.w; }', ['a', 'b']);
+    /* w: jasnosc, horyzont, ogniskowa w pikselach, gestosc obrazu; g: ile swieci kazde z wielkich miast; q: barwa drog; r: polozenie w poprzek drogi, pol rdzenia i pol poswiaty w pikselach */
+    Pu = g.program(PR + 'attribute vec4 a, b; uniform vec4 w; uniform vec3 g; varying vec2 t; varying float k; varying vec3 r; void main(){ vec3 p = a.xyz - e; r = vec3(0.0); float d = length(p), kd = mod(a.w, 4.0), s = clamp((d / w.y - 0.5) / 0.47, 0.0, 1.0), q = a.w < 4.0 ? g.x : a.w < 8.0 ? g.y : g.z; t = b.zw; k = (1.0 - s * s * (3.0 - 2.0 * s)) * w.x * (kd > 1.5 ? (0.4 + 0.6 * q) * clamp((2100.0 - d) / 400.0, 0.0, 1.0) : q);\n' +
+      'if (k < 0.01) { gl_Position = vec4(2.0, 2.0, 2.0, 1.0); return; } if (kd > 1.5) { vec2 n = p.xz / max(length(p.xz), 0.001); p.xz += vec2(n.y, -n.x) * b.x; p.y += b.y; } else if (kd > 0.5) { vec3 C = R * p, T = R * vec3(b.x, 0.0, b.y); vec2 n = T.xy * C.z - C.xy * T.z; n /= max(length(n), 0.0001); float m = w.z / max(d, 1.0), h = max(1.5 * w.w, 5.0 * m) + 0.5; r = vec3(b.z * h, max(0.45 * w.w, 0.95 * m), h); C.xy += vec2(-n.y, n.x) * (b.z * h * C.z / w.z); gl_Position = pr(C); return; } else p.xz += b.xy; gl_Position = pr(R * p); }', 'uniform sampler2D s; uniform vec3 q; varying vec2 t; varying float k; varying vec3 r; void main(){ if (r.z > 0.0) { float x = abs(r.x); gl_FragColor = vec4(q * (k * (0.66 * clamp(r.y + 0.5 - x, 0.0, 1.0) + 0.28 * max(0.0, 1.0 - x / r.z))), 0.0); } else gl_FragColor = texture2D(s, t) * k; }', ['a', 'b']);
+    /* w: ile zyje, jasnosc, czas, atak; q: akcent i krycie; h.x: ogniskowa */
+    Pc = g.program(PR + 'attribute vec4 a, b; attribute vec2 u; attribute vec4 c; uniform vec4 w, q; uniform vec2 h; varying vec2 t; varying vec4 k, m; void main(){ float on = w.x, big = mod(c.w, 2.0), hk = on <= 0.0 ? 0.16 + 0.3 * c.y : clamp(1.0 - (a.w - 0.22 - on) * 4.0, 0.3, 1.0); bool live = on > a.w, lit = live && w.y > 0.5 && !(w.w > 0.5 && big < 0.5 && sin(w.z * 5.0 + c.z) > 0.55); vec3 p = vec3(a.x, a.z, a.y) - e, r; t = u; k = vec4(1.0); m = vec4(0.0); vec4 no = vec4(2.0, 2.0, 2.0, 1.0);\n' +
+      'if (b.w > 2.5) { if (hk < 0.5) { gl_Position = no; return; } vec3 C = R * p, E = R * (vec3(b.x, b.z, b.y) - e); if (C.z < 30.0 || E.z < 30.0) { gl_Position = no; return; } vec2 s = C.xy / C.z, d = E.xy / E.z - s; d /= max(length(d), 0.00001); float n = u.x / C.z; if (b.w > 4.5) { n = max(n, 0.5 / h.x); m = vec4(0.078, 0.106, 0.157, 1.0); } else if (b.w > 3.5) { n = max(n, 0.6 / h.x); m = vec4(q.rgb, 1.0) * (live ? w.y : 0.0); C.z -= 4.0; } else { n = max(n, 1.0 / h.x); m = vec4(0.118, 0.157, 0.22, 1.0); } m *= q.a; k = vec4(0.0); s += (vec2(-d.y, d.x) * c.x + d * (b.w > 3.5 && b.w < 4.5 ? 3.0 : -0.6)) * n * 0.5; gl_Position = vec4(s.x * P.x + P.z, s.y * P.y + P.w, D.x + D.y / C.z, 1.0); return; }\n' +
+      'if (c.w > 1.5 && hk < 0.5) { gl_Position = no; return; } if (b.w > 1.5) { if (hk < 0.5) { gl_Position = no; return; } float n = clamp(-p.y / length(p), 0.0, 0.999); t.x += min(5.0, floor(asin(n) / 1.5707963 * 6.0)) * 0.125; k = vec4(lit ? 1.0 : 0.3) * q.a; r = R * p + vec3(b.x, b.z, 0.0); gl_Position = pr(r); return; }\n' +
+      't.y += (lit ? c.x : 2.0) * 0.25; k *= q.a; if (b.w > 0.5) { vec2 s = -p.xz / max(length(p.xz), 0.001); p.xz += vec2(-s.y, s.x) * b.x + s * b.y; } else p.xz += b.xy; p.y += b.z * hk; gl_Position = pr(R * p); }', 'uniform sampler2D s; varying vec2 t; varying vec4 k, m; void main(){ gl_FragColor = texture2D(s, t, -1.0) * k + m; }', ['a', 'b', 'u', 'c']);
+    Pq = g.program('attribute vec2 a; varying vec2 t; void main(){ t = a; gl_Position = vec4(a * 2.0 - 1.0, 0.0, 1.0); }', 'uniform sampler2D s; uniform vec2 k; varying vec2 t; void main(){ vec3 c = texture2D(s, t).rgb; gl_FragColor = vec4(mix(c, c * c, k.y) * k.x, 0.0); }', ['a']);
+    g.use(Pg); gl.uniform1i(Pg.u.r, 1); g.use(Pk); gl.uniform1i(Pk.u.r, 1); Bs = dome(); Bg = disc(); Qb = stat(new Float32Array([0, 0, 1, 0, 0, 1, 1, 1]), null);
+    g.before = before; g.sky = sky; g.ground = ground; g.load = load; g.model = model; g.city = city; g.cityUp = cityUp; g.cityOff = cityOff; g.net = net; g.netUp = netUp; g.netOff = netOff; g.bloomFrom = bloomFrom; g.bloomTo = bloomTo; g.step = warmModel; g.left = leftModels; g.sharpAll = sharpAll; g.sharp = sharp; g.warmBump = warmBump; g.drop = function (J) { if (J.tx) { g.free(J.tx); J.tx = null; } if (J.tl) { g.free(J.tl); J.tl = null; } };
+  };
+})(window.L);
+
+/* Tekstury planet i nieba liczone przez karte graficzna: sekundy zamiast minut.
+   Wzory sa przepisane jeden do jednego z kit() w detail.js (gndA, gndB, skyA): zmieniasz wzor tam, zmien i tutaj.
+   Karta liczy kafel po kaflu, po kilka na klatke. Gdy czegos nie umie, wszystko liczy po staremu osobny watek.
+   Rzezba (L.engine.bump): grunt jest oswietlony prawdziwym sloncem z tej walki, a gory i kratery rzucaja cienie.
+   Slonce w walce stoi, wiec wystarczy policzyc to raz i nie kosztuje to nic w klatce. Do tego dochodza kafle normalnych (drobna rzezba gruntu
+   i poszycie statkow), ktore swieca sie na biezaco w programach z glfx.js. Canvas tego nie ma: to dodatek ponad wzorzec, wylaczany jednym polem. */
+(function (L) {
+  'use strict';
+  var G = null, gl = null, N = 2048, M = 1024, T = 256, GA = 0.62, TA = null, TB = null, PA = {}, PB = null, PS = null, Q = [], cur = null, A1 = null, A2 = null, F = null, VB = null, off = true;
+  var TN = 512, HT = null, PH = {}, PN = null;
+  var HN = 8; /* najwiecej kraterow na kafel; policzone: 5 */
+
+  /* ---------- wspolne: szum z tej samej tablicy co w detail.js ---------- */
+  var NOISE = 'precision highp float;\nuniform highp sampler2D A, B; varying highp vec2 t;\n' +
+    'float n3(vec3 p){ vec3 i = floor(p), f = p - i; f = f * f * (3.0 - 2.0 * f); vec4 h = (floor(texture2D(A, (i.xy + 0.5) / 256.0) * 255.0 + 0.5) + i.z + 0.5) / 256.0;\n' +
+    ' vec2 a = texture2D(B, vec2(h.x, 0.5)).ra, b = texture2D(B, vec2(h.y, 0.5)).ra, c = texture2D(B, vec2(h.z, 0.5)).ra, d = texture2D(B, vec2(h.w, 0.5)).ra;\n' +
+    ' vec4 m = mix(vec4(a.x, b.x, c.x, d.x), vec4(a.y, b.y, c.y, d.y), f.z); vec2 q = mix(m.xz, m.yw, f.x); return mix(q.x, q.y, f.y); }\n' +
+    'float sm(float a, float b, float v){ float t = clamp((v - a) / (b - a), 0.0, 1.0); return t * t * (3.0 - 2.0 * t); }\n';
+  function fb(n) { var s = 'float fb' + n + '(vec3 p){ float s = 0.0;', a = 0.5, t = 0, i; for (i = 0; i < n; i++) { s += ' s += ' + a.toFixed(8) + ' * n3(p);' + (i < n - 1 ? ' p = p * 2.03 + vec3(17.1, 5.3, 9.7);' : ''); t += a; a *= 0.5; } return s + ' return s / ' + t.toFixed(8) + '; }\n'; }
+  function rg(n) { return 'float rg' + n + '(vec3 p){ return 1.0 - abs(fb' + n + '(p) * 2.0 - 1.0); }\n'; }
+  function f1(x) { var s = String(x); return /[.e]/.test(s) ? s : s + '.0'; }
+  function col(r, g, b) { return 'vec3(' + f1(r) + ', ' + f1(g) + ', ' + f1(b) + ')'; }
+  function ramp(v, p) { var i, s = ' c = ' + col(p[0][1], p[0][2], p[0][3]) + '; r = ' + v + ';'; for (i = 1; i < p.length; i++) s += ' c = mix(c, ' + col(p[i][1], p[i][2], p[i][3]) + ', clamp((r - ' + f1(p[i - 1][0]) + ') / ' + f1(Math.round((p[i][0] - p[i - 1][0]) * 1e6) / 1e6) + ', 0.0, 1.0));'; return s + '\n'; }
+  function tint(r, g, b, q) { return ' c = mix(c, ' + col(r, g, b) + ', ' + q + ');'; }
+  var HOLES = 'uniform vec4 H[' + HN + ']; float cr(vec3 p, out float q){ float h = 0.0, d; q = 0.0; for (int i = 0; i < ' + HN + '; i++) { vec4 c = H[i]; d = length(p - c.xyz) / c.w; if (d < 1.0) { if (d < 0.72) { h += (d * d * 1.93 - 0.72) * c.w * 1.5; q = max(q, 1.0 - d / 0.72); if (c.w > 0.07 && d < 0.14) h += (0.14 - d) * c.w * 5.0; } else h += sm(1.0, 0.72, d) * 0.28 * c.w * 1.5; } } return h; }\n';
+
+  /* ---------- rodzaje powierzchni ----------
+     h wysokosc, c barwa 0..255, s blask (woda), cl chmury, e i f zar. Czapy lodowe pomijamy: wycinek z niskiej orbity do nich nie siega */
+  var SURF = {
+    oruna: ' float w = fb3(vec3(x * 1.5 + 3.0, y * 1.9, z * 1.5)), g = fb6(vec3(x * 2.3 + w * 1.7 + 41.0, y * 3.6 + w, z * 2.3)), a = rg4(vec3(x * 1.9 + w, y * 2.6 + 9.0, z * 1.9 + w * 1.4)), k = sm(0.93, 0.985, a), dn = n3(vec3(x * 70.0 + w * 22.0, y * 19.0, z * 70.0)), u = cr(p, q);\n' +
+      ' h = g * 0.9 + dn * 0.022 * (1.0 - k) - k * 0.1 + u;' + ramp('g + (dn - 0.5) * 0.08 + u * 0.4', [[0.28, 58, 26, 22], [0.42, 122, 56, 34], [0.53, 178, 94, 52], [0.64, 214, 146, 88], [0.78, 240, 204, 154]]) + tint(48, 20, 20, 'k * 0.62') + tint(62, 28, 24, 'q * 0.3') +
+      ' cl = sm(0.58, 0.82, fb4(vec3(x * 1.7 + w * 2.0, y * 8.0 + 3.0, z * 1.7))) * 0.34;\n',
+    sellen: ' float w = fb3(vec3(x * 1.8, y * 1.8 + 7.0, z * 1.8)), g = fb6(vec3(x * 3.0 + w + 13.0, y * 3.0, z * 3.0 + w)), a = rg3(vec3(x * 1.6 + w * 0.8, y * 1.6, z * 1.6 + 4.0)), b = rg3(vec3(x * 4.2 + 2.0, y * 4.2 + w, z * 4.2)), k = sm(0.965, 0.995, a), k2 = sm(0.965, 0.995, b) * 0.6, u = cr(p, q);\n' +
+      ' h = g * 0.75 + sm(0.9, 0.965, a) * 0.045 - k * 0.07 - k2 * 0.04 + u + n3(p * 44.0) * 0.022;' + ramp('g + u * 0.5', [[0.3, 62, 88, 124], [0.45, 122, 152, 184], [0.55, 184, 206, 224], [0.7, 238, 246, 252]]) + tint(30, 92, 138, 'k * 0.85') + tint(58, 116, 158, 'k2') + tint(244, 250, 255, 'q * 0.34') + ' s = 0.25;\n',
+    talweg: ' float w = fb3(vec3(x * 1.3 + 5.0, y * 1.3, z * 1.3 + 2.0)), g = fb7(vec3(x * 1.75 + w * 1.5 + 21.0, y * 1.75 + w * 0.8, z * 1.75)), i = g - 0.515;\n' +
+      ' if (i < 0.0) {' + ramp('i', [[-0.2, 4, 26, 48], [-0.07, 6, 54, 78], [-0.02, 16, 108, 118], [0, 74, 178, 166]]) + ' h = 0.5 + n3(p * 90.0) * 0.006; s = 1.0; }\n' +
+      ' else { float v = n3(vec3(x * 26.0, y * 26.0 + 8.0, z * 26.0)), m = rg4(vec3(x * 5.0 + w, y * 5.0, z * 5.0)) * sm(0.03, 0.14, i); h = 0.5 + i * 0.9 + m * 0.11 + v * 0.02;' + ramp('i + (v - 0.5) * 0.034 + m * 0.055 - 0.02', [[0, 208, 192, 140], [0.014, 116, 138, 82], [0.06, 48, 92, 62], [0.12, 98, 96, 68], [0.17, 148, 132, 112], [0.22, 238, 244, 248]]) + ' }\n' +
+      ' float cw = fb3(vec3(x * 2.1 + 31.0, y * 2.8, z * 2.1)); cl = sm(0.52, 0.72, fb6(vec3(x * 2.4 + cw * 2.6, y * 4.0 + cw * 1.3 + 17.0, z * 2.4 + cw))) * 0.92;\n',
+    karbon: ' float w = fb3(vec3(x * 1.7 + 11.0, y * 1.7, z * 1.7)), g = fb6(vec3(x * 3.1 + w, y * 3.1 + 6.0, z * 3.1)), a = rg4(vec3(x * 1.9 + w * 1.2, y * 1.9, z * 1.9 + 8.0)), b = rg3(vec3(x * 4.8, y * 4.8 + w * 2.0, z * 4.8 + 3.0)), act = sm(0.4, 0.62, fb3(vec3(x * 1.4 + 50.0, y * 1.4, z * 1.4)));\n' +
+      ' float u = cr(p, q), la = sm(0.962 - act * 0.03, 0.995, a), lb = sm(0.965, 0.997, b) * act; h = g * 0.95 + u - la * 0.09 - lb * 0.05 + n3(p * 52.0) * 0.03;' + ramp('g + u * 0.3', [[0.3, 24, 17, 20], [0.5, 62, 44, 44], [0.62, 92, 66, 60], [0.75, 128, 98, 86]]) +
+      ' e = max(la, lb * 0.85); if (q > 0.55 && act > 0.35) e = max(e, (q - 0.55) * 2.2 * act); f = max(sm(0.86, 0.97, a) * 0.3, sm(0.9, 0.97, b) * 0.16 * act);\n'
+  };
+  var CLOUD = { oruna: [236, 190, 140], talweg: [240, 248, 250] }, GLOW = { karbon: [255, 96, 22] };
+  var VS = 'attribute vec2 a; uniform vec4 r; varying highp vec2 t; void main(){ t = r.xy + a * r.zw; gl_Position = vec4(a * 2.0 - 1.0, 0.0, 1.0); }'; /* t: piksele calego obrazu */
+
+  /* krok 1: o < 0.5: wysokosc na 16 bitach, woda albo drugi zar, chmury; o > 0.5: barwa i zar */
+  function progA(k) {
+    var fn = '', hot = k === 'karbon', i; [3, 4, 6, 7].forEach(function (n) { if (SURF[k].indexOf('fb' + n) >= 0 || SURF[k].indexOf('rg' + n) >= 0 || n === 3) fn += fb(n); if (SURF[k].indexOf('rg' + n) >= 0) fn += rg(n); });
+    i = G.program(VS, NOISE + fn + (SURF[k].indexOf('cr(') >= 0 ? HOLES : '') + 'uniform float o; void main(){ vec2 m = (floor(t) + 0.5) / ' + (N / 2) + '.0 - 1.0; float x = m.x * ' + GA + ', y = -m.y * ' + GA + ', z = sqrt(1.0 - x * x - y * y), h = 0.5, q = 0.0, s = 0.0, cl = 0.0, e = 0.0, f = 0.0, r; vec3 p = vec3(x, y, z), c;\n' + SURF[k] +
+      ' float d = fb3(p * 46.0 + vec3(3.0, 0.0, 8.0)) - 0.5, wn = n3(p * 330.0) - 0.5, ee = s > 0.5 ? 0.12 : 1.0; h += (d * 0.09 + wn * 0.016) * ee; c = min(vec3(255.0), c * (1.0 + (d * 0.95 + wn * 0.34) * ee));\n' +
+      ' if (o < 0.5) { h = clamp((h + 0.5) / 2.5, 0.0, 1.0) * 65535.0; float hi = floor(h / 256.0); gl_FragColor = vec4(hi, floor(h - hi * 256.0), ' + (hot ? 'min(1.0, f)' : 's') + ' * 255.0, cl * 255.0) / 255.0; } else gl_FragColor = vec4(c / 255.0, min(1.0, e)); }', ['a']);
+    G.use(i); gl.uniform1i(i.u.A, 0); gl.uniform1i(i.u.B, 1); return i;
+  }
+  /* krok 2: swiatlo. S.w > 0: prawdziwe slonce i cienie marszem po mapie wysokosci (1 jednostka = 537 jednostek swiata, piksel = 6,25) */
+  function progB() {
+    var i, st = '', k; for (i = 0; i < 16; i++) { k = Math.round((1.4 + i * 1.1 + i * i * 0.22) * 10) / 10; st += ' b = max(b, (hh(t + w * ' + f1(k) + ') - h - ' + f1(k) + ' * g) / (' + f1(Math.round((0.004 + k * 0.0011) * 1e5) / 1e5) + '));\n'; }
+    i = G.program(VS, 'precision highp float;\nuniform highp sampler2D A, B; uniform vec4 S, C, E; uniform vec3 W; varying highp vec2 t; const float n = ' + N + '.0;\n' +
+      'vec4 ta(vec2 p){ return texture2D(A, (floor(clamp(p, 0.0, n - 1.0)) + 0.5) / n); } float hh(vec2 p){ vec4 c = ta(p); return (c.r * 65280.0 + c.g * 255.0) / 65535.0 * 2.5; }\n' +
+      'void main(){ vec4 a = ta(t), c = texture2D(B, (floor(t) + 0.5) / n); vec2 j = floor(t); float h = hh(t), B2 = n * 0.021, gx = (hh(t + vec2(1.0, 0.0)) - hh(t - vec2(1.0, 0.0))) * B2, gy = (hh(t - vec2(0.0, 1.0)) - hh(t + vec2(0.0, 1.0))) * B2;\n' +
+      ' float li = clamp((S.y - gx * S.x - gy * S.z) / sqrt(1.0 + gx * gx + gy * gy) / S.y, 0.1, 2.1), day = 0.5 + 0.2 * (0.5 - j.y / n - (j.x / n - 0.5) * 0.8), cl = a.a, sh = 1.0 - ta(t + vec2(7.0, -7.0)).a * 0.4 * (1.0 - cl);\n' +
+      ' if (S.w > 0.5) { vec2 w = W.xy; float g = W.z, b = 0.0, o;\n' + st + ' b = clamp(b, 0.0, 1.0) * 0.72 * (1.0 - cl); li = mix(li, min(li, 0.35), b);\n' +
+      ' o = (hh(t + vec2(9.0, 0.0)) + hh(t - vec2(9.0, 0.0)) + hh(t + vec2(0.0, 9.0)) + hh(t - vec2(0.0, 9.0))) * 0.25 - h; sh *= clamp(1.0 - o * 5.5, 0.62, 1.16); }\n' +
+      ' float q = day * (0.3 + 0.7 * li) * sh; vec3 r = c.rgb * q * vec3(1.0, 1.0, 1.06); r = mix(r, C.rgb * day * 1.25, cl);\n' +
+      ' if (E.w > 0.5) { float e = c.a, f = a.b; r += E.rgb * vec3(e * 0.95 + f, e * 0.95 + f * 0.8, e + f * 0.6) + vec3(0.0, 120.0, 50.0) / 255.0 * e * e; }\n' +
+      ' gl_FragColor = vec4(min(vec3(1.0), r + vec3(0.0, 0.0, 3.0 / 255.0)), E.w > 0.5 ? min(1.0, c.a + a.b * 2.0) : a.b * (1.0 - cl)); }', ['a']);
+    G.use(i); gl.uniform1i(i.u.A, 0); gl.uniform1i(i.u.B, 1); return i;
+  }
+  function progSky() {
+    var i = G.program(VS, NOISE + fb(3) + fb(4) + fb(5) + fb(6) + rg(5) + 'uniform vec4 n, o; uniform vec3 a, b, c, g; void main(){ vec2 j = (floor(t) + 0.5) / ' + M + '.0; float e = (0.5 - j.y) * 3.14159265359, w = j.x * 6.28318530718, ce = cos(e), y = sin(e), x = sin(w) * ce, z = cos(w) * ce;\n' +
+      ' float w1 = fb4(vec3(x * 1.5 + o.x, y * 1.5, z * 1.5)) - 0.5, w2 = fb3(vec3(x * 1.9, y * 1.9 + o.x, z * 1.9 + 7.0)) - 0.5, s = x * n.x + y * n.y + z * n.z - n.w + w1 * 0.62, u = 3.4 * s, W = o.y * o.y;\n' +
+      ' vec3 p = vec3(x * 1.5 + n.x * u + w2 * 1.3 + o.x, y * 1.5 + n.y * u + w1, z * 1.5 + n.z * u - w2); float f = fb6(p * 1.3), r = rg5(p * 1.7 + vec3(9.0, 0.0, 0.0)), l = rg5(p * 0.9 + vec3(31.0, 4.0, 0.0));\n' +
+      ' float d = exp(-s * s / W), k = d * (0.16 + 1.25 * sm(0.34, 0.74, f)), q = sm(0.8, 0.97, l) * exp(-(s - 0.05) * (s - 0.05) / (W * 0.5)); k *= 1.0 - 0.82 * q; float v = x * n.z - y * 0.55 + z * n.x + w2 * 0.8, m = exp(-v * v / 0.06) * 0.6 * sm(0.4, 0.75, f), h = clamp(0.5 + s / (2.1 * o.y) + (f - 0.5) * 1.1, 0.0, 1.0), r2 = r * r, fi = r2 * r2 * r2 * r * d * 0.5 * (1.0 - q), ho = clamp(k, 0.0, 1.3); ho = ho * ho * ho * 0.3;\n' +
+      ' vec3 A2 = h < 0.5 ? mix(a, b, h * 2.0) : mix(b, c, h * 2.0 - 1.0), V = g * (0.6 + f * 1.3) + A2 * (k * 0.58 + fi * 0.55) + c * (m * 0.6) + b * ho; gl_FragColor = vec4(o.z * (1.0 - exp(-V / (255.0 * o.z))) - 0.5 / 255.0, 1.0); }', ['a']);
+    G.use(i); gl.uniform1i(i.u.A, 0); gl.uniform1i(i.u.B, 1); return i;
+  }
+
+  /* ---------- kafle normalnych, 512 x 512, powtarzalne ----------
+     hg: wysokosc 0..1 i polysk w punkcie u (0..1). Wszystkie szumy maja okres rowny bokowi kafla */
+  var PER = 'precision highp float;\nuniform highp sampler2D A, B; varying highp vec2 t;\n' +
+    'float R(vec2 i){ return texture2D(B, vec2((floor(texture2D(B, vec2((i.x + 0.5) / 256.0, 0.5)).r * 255.0 + 0.5) + i.y + 0.5) / 256.0, 0.5)).r; }\n' +
+    'float sm(float a, float b, float v){ float t = clamp((v - a) / (b - a), 0.0, 1.0); return t * t * (3.0 - 2.0 * t); }\n' +
+    'float pn(vec2 p, float n){ vec2 i = floor(p), f = p - i, a = mod(i, n), b = mod(i + 1.0, n); f = f * f * (3.0 - 2.0 * f); return mix(mix(R(a), R(vec2(b.x, a.y)), f.x), mix(R(vec2(a.x, b.y)), R(b), f.x), f.y); }\n' +
+    'float fp(vec2 u, float n){ return (pn(u * n, n) * 0.5 + pn(u * n * 2.0, n * 2.0) * 0.27 + pn(u * n * 4.0, n * 4.0) * 0.15 + pn(u * n * 8.0, n * 8.0) * 0.08); }\n' +
+    'vec2 wo(vec2 p, float n){ vec2 i = floor(p), f = p - i, r = vec2(9.0); for (int y = -1; y <= 1; y++) for (int x = -1; x <= 1; x++) { vec2 g = vec2(float(x), float(y)), c = mod(i + g, n), d = g + vec2(R(c), R(c + vec2(37.0, 71.0))) - f; float q = dot(d, d); if (q < r.x) { r.y = r.x; r.x = q; } else if (q < r.y) r.y = q; } return sqrt(r); }\n';
+  var TILE = { /* o: sila zbocza */
+    oruna: { o: 15, s: ' vec2 w = wo(u * 24.0, 24.0), i = floor(u * 24.0); h = fp(u, 8.0) * 0.6 + (1.0 - abs(fp(u.yx + 0.5, 12.0) * 2.0 - 1.0)) * 0.2 + sm(0.42, 0.12, w.x) * 0.1 + pn(u * 128.0, 128.0) * 0.04;' },
+    sellen: { o: 15, s: ' vec2 p = u + (vec2(fp(u, 8.0), fp(u.yx + 0.5, 8.0)) - 0.5) * 0.16, w = wo(p * 7.0, 7.0); h = fp(u, 8.0) * 0.5 + 0.2 - sm(0.07, 0.0, w.y - w.x) * 0.13 * sm(0.42, 0.6, fp(u.yx, 5.0)) + sm(0.25, 0.0, abs(fp(p.yx + 0.3, 6.0) - 0.5) * 4.0) * 0.1 + pn(u * 64.0, 64.0) * 0.05 + pn(u * 128.0, 128.0) * 0.04;' },
+    talweg: { o: 15, s: ' vec2 w = wo(u * 36.0, 36.0); h = fp(u, 8.0) * 0.6 + (1.0 - min(1.0, w.x * 1.3)) * 0.1 + pn(u * 128.0, 128.0) * 0.03;' },
+    karbon: { o: 15, s: ' vec2 p = u + (vec2(fp(u, 8.0), fp(u.yx + 0.5, 8.0)) - 0.5) * 0.1, w = wo(p * 13.0, 13.0), v = wo(p * 36.0, 36.0); h = fp(u, 8.0) * 0.55 + sm(0.0, 0.14, w.y - w.x) * 0.13 + sm(0.0, 0.2, v.y - v.x) * 0.05 + pn(u * 128.0, 128.0) * 0.04;' },
+    poszycie: { o: 3.2, s: ' vec2 p = u * 6.0, z = vec2(1.0), i, f, e; p.x += mod(floor(p.y), 2.0) * 0.5; i = mod(floor(p), 6.0); f = fract(p); float r = R(i + vec2(3.0, 11.0)), d, k;\n' +
+      ' if (r < 0.35 || r > 0.86) { f.x *= 2.0; i.x += 10.0 * (1.0 + floor(f.x)); f.x = fract(f.x); z.x = 0.5; } if (r > 0.35 && r < 0.62 || r > 0.86) { f.y *= 2.0; i.y += 10.0 * (1.0 + floor(f.y)); f.y = fract(f.y); z.y = 0.5; }\n' +
+      ' e = min(f, 1.0 - f) * z; d = min(e.x, e.y); k = R(i + vec2(57.0, 23.0)); h = sm(0.008, 0.045, d) * 0.45 + k * 0.16 + sm(0.03, 0.016, length(e - 0.1)) * 0.07;\n' +
+      ' if (k > 0.78) h -= sm(0.13, 0.16, d) * (0.5 + 0.5 * sin(f.y * z.y * 56.5)) * 0.18; else if (k < 0.24) h += sm(0.15, 0.19, d) * 0.2; else if (k > 0.6) h -= sm(0.17, 0.2, d) * 0.16;\n' +
+      ' h += pn(u * 128.0, 128.0) * 0.02; g = 0.3 + 0.7 * R(i + vec2(5.0, 77.0));' }
+  };
+  function progH(k) { var i = G.program(VS, PER + 'void main(){ vec2 u = (floor(t) + 0.5) / ' + TN + '.0; float h = 0.0, g = 1.0;\n' + TILE[k].s + ' h = clamp(h, 0.0, 1.0) * 65535.0; float q = floor(h / 256.0); gl_FragColor = vec4(q, floor(h - q * 256.0), g * 255.0, 255.0) / 255.0; }', ['a']); G.use(i); gl.uniform1i(i.u.A, 0); gl.uniform1i(i.u.B, 1); return i; }
+  /* rg: nachylenie, b: zaglebienia ciemniej, a: polysk */
+  function progN() {
+    var i = G.program(VS, 'precision highp float;\nuniform highp sampler2D A; uniform float o; varying highp vec2 t; float hh(float x, float y){ vec4 c = texture2D(A, (floor(t) + vec2(x, y) + 0.5) / ' + TN + '.0); return (c.r * 65280.0 + c.g * 255.0) / 65535.0; }\n' +
+      'void main(){ float h = hh(0.0, 0.0), a = (hh(4.0, 0.0) + hh(-4.0, 0.0) + hh(0.0, 4.0) + hh(0.0, -4.0) + hh(7.0, 7.0) + hh(-7.0, 7.0) + hh(7.0, -7.0) + hh(-7.0, -7.0)) * 0.125;\n' +
+      ' gl_FragColor = vec4(clamp(0.5 + vec2(hh(1.0, 0.0) - hh(-1.0, 0.0), hh(0.0, 1.0) - hh(0.0, -1.0)) * o * 0.5, 0.0, 1.0), clamp(0.5 + (h - a) * 3.0, 0.0, 1.0), texture2D(A, (floor(t) + 0.5) / ' + TN + '.0).b); }', ['a']); G.use(i); gl.uniform1i(i.u.A, 0); return i;
+  }
+  /* kafel dla zlecenia J, po jednej cwiartce; true = gotowy */
+  function relief(J, k) {
+    var x = (k & 1) * T, y = (k >> 1 & 1) * T; if (k < 4) { G.use(PH[J.ty]); two(TA, TB); onto(HT); tile(PH[J.ty], x, y); return false; }
+    G.use(PN); gl.uniform1f(PN.u.o, TILE[J.ty].o); two(HT, TB); onto(J.tl); tile(PN, x, y); if (k < 7) return false; gl.bindFramebuffer(gl.FRAMEBUFFER, null); gl.activeTexture(gl.TEXTURE0); gl.bindTexture(gl.TEXTURE_2D, J.tl.id); gl.generateMipmap(gl.TEXTURE_2D); G.sharp(4, J.tl); G.bound = null; return true;
+  }
+  function ready(J) { /* programy i obrazy kafla; true = cos jeszcze trzeba bylo zrobic */
+    if (!PH[J.ty]) { PH[J.ty] = progH(J.ty); return true; } if (!PN) { PN = progN(); return true; } if (G.warmBump(J.ty)) return true; if (!HT) { HT = blank(TN, false, true); near(HT); return true; } if (!J.tl) { J.tl = blank(TN, true, true); return true; } return false;
+  }
+
+  /* ---------- kolejka ---------- */
+  function near(t) { gl.bindTexture(gl.TEXTURE_2D, t.id); gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.NEAREST); gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.NEAREST); G.bound = null; }
+  function blank(n, mip, rep) { var t = G.texture(n, n, mip, rep); gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, n, n, 0, gl.RGBA, gl.UNSIGNED_BYTE, null); G.bound = null; return t; }
+  function two(a, b) { gl.activeTexture(gl.TEXTURE1); gl.bindTexture(gl.TEXTURE_2D, b.id); gl.activeTexture(gl.TEXTURE0); gl.bindTexture(gl.TEXTURE_2D, a.id); G.bound = null; }
+  function onto(t) { gl.bindFramebuffer(gl.FRAMEBUFFER, F); gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, t.id, 0); }
+  function tile(p, x, y) { gl.viewport(x, y, T, T); gl.uniform4f(p.u.r, x, y, T, T); gl.bindBuffer(gl.ARRAY_BUFFER, VB); gl.vertexAttribPointer(0, 2, gl.FLOAT, false, 8, 0); gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4); }
+  var HB = new Float32Array(HN * 4);
+  function craters(p, k, x, y) { /* tylko te, ktore dotykaja kafla */
+    var a = L.planetKit.holes(k), i, n = 0, c, s = GA * 2 / N, x0 = x * s - GA, x1 = x0 + T * s, y1 = GA - y * s, y0 = y1 - T * s; if (!p.u.H || !a) return;
+    for (i = 0; i < HN; i++) { HB[i * 4] = HB[i * 4 + 1] = 0; HB[i * 4 + 2] = -9; HB[i * 4 + 3] = 0.001; }
+    for (i = 0; i < a.length; i++) { c = a[i]; if (c[2] < 0 || c[0] + c[3] < x0 || c[0] - c[3] > x1 || c[1] + c[3] < y0 || c[1] - c[3] > y1) continue; if (n >= HN) { if (L.engine.strict) throw new Error('za duzo kraterow na kaflu'); break; } HB.set([c[0], c[1], c[2], c[3]], n * 4); n++; } gl.uniform4fv(p.u.H, HB);
+  }
+  function light(J) { /* slonce do wzoru: bez rzezby to samo, co na Canvas */
+    var s = J.sun, b = L.engine.bump, h, l, y, c = CLOUD[J.ty], e = GLOW[J.ty]; G.use(PB); if (!b) gl.uniform4f(PB.u.S, -0.66, 0.42, 0.62, 0); else { y = Math.max(0.36, s.y); l = Math.sqrt(s.x * s.x + y * y + s.z * s.z); gl.uniform4f(PB.u.S, s.x / l, y / l, s.z / l, 1); }
+    h = Math.sqrt(s.x * s.x + s.z * s.z) || 1; gl.uniform3f(PB.u.W, s.x / h, -s.z / h, Math.max(0.16, s.y / h) * 6.25 / 537); gl.uniform4f(PB.u.C, c ? c[0] / 255 : 1, c ? c[1] / 255 : 1, c ? c[2] / 255 : 1, 0); gl.uniform4f(PB.u.E, e ? e[0] / 255 : 0, e ? e[1] / 255 : 0, e ? e[2] / 255 : 0, e ? 1 : 0);
+  }
+  function tables() {
+    var P = L.planetKit.perm, a = new Uint8Array(65536 * 4), b = new Uint8Array(512), x, y, k = 0; function p(i) { return P[i & 255]; }
+    for (y = 0; y < 256; y++) for (x = 0; x < 256; x++) { a[k++] = p(p(x) + y); a[k++] = p(p(x + 1) + y); a[k++] = p(p(x) + y + 1); a[k++] = p(p(x + 1) + y + 1); } for (x = 0; x < 256; x++) { b[x * 2] = p(x); b[x * 2 + 1] = p(x + 1); }
+    gl.pixelStorei(gl.UNPACK_PREMULTIPLY_ALPHA_WEBGL, false); TA = G.texture(256, 256, false, true); gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, 256, 256, 0, gl.RGBA, gl.UNSIGNED_BYTE, a); near(TA); TB = G.texture(256, 1, false, true); gl.texImage2D(gl.TEXTURE_2D, 0, gl.LUMINANCE_ALPHA, 256, 1, 0, gl.LUMINANCE_ALPHA, gl.UNSIGNED_BYTE, b); near(TB);
+    F = gl.createFramebuffer(); VB = gl.createBuffer(); gl.bindBuffer(gl.ARRAY_BUFFER, VB); gl.bufferData(gl.ARRAY_BUFFER, new Float32Array([0, 0, 1, 0, 0, 1, 1, 1]), gl.STATIC_DRAW); G.prog = null;
+  }
+  /* jeden kawalek pracy; w jednej klatce najwyzej jedna kompilacja albo kilka kafli */
+  function work(J) {
+    var sky = J.p === 'S', n = sky ? M : N, w = n / T, all = w * w, i, x, y, k = L.engine.now === 'webgl' ? 1 : 2, c = L.engine.card; k *= c <= 3 ? 8 : c <= 7 ? 3 : 1;
+    if (!TA) { tables(); return; } if (!sky && !J.ok && L.engine.bump) { if (ready(J)) return; J.ok = true; J.q = 0; }
+    if (J.p === 'P') { if (relief(J, J.q++)) { G.plate = J.tl; done(J); } gl.bindFramebuffer(gl.FRAMEBUFFER, null); G.bound = null; gl.enable(gl.BLEND); return; }
+    if (sky) { if (!PS) { PS = progSky(); return; } if (!J.out) { J.out = blank(M, false, false); J.k = 0; return; } }
+    else { if (!PA[J.ty]) { PA[J.ty] = progA(J.ty); return; } if (!PB) { PB = progB(); return; } if (!J.out) { A1 = A1 || blank(N, false, false); near(A1); A2 = A2 || blank(N, false, false); near(A2); J.out = blank(N, true, 'm'); J.k = 0; return; } }
+    gl.disable(gl.BLEND); gl.disable(gl.DEPTH_TEST); gl.disable(gl.SCISSOR_TEST);
+    for (i = 0; i < k; i++) {
+      x = J.k % all % w * T; y = Math.floor(J.k % all / w) * T;
+      if (sky) { var P = L.SKY[J.ty], u = PS.u; G.use(PS); gl.uniform4f(u.n, P.n[0], P.n[1], P.n[2], P.h); gl.uniform4f(u.o, P.o, P.w, P.m, 0); gl.uniform3f(u.a, P.a[0], P.a[1], P.a[2]); gl.uniform3f(u.b, P.b[0], P.b[1], P.b[2]); gl.uniform3f(u.c, P.c[0], P.c[1], P.c[2]); gl.uniform3f(u.g, P.g[0], P.g[1], P.g[2]); two(TA, TB); onto(J.out); tile(PS, x, y); J.k++; if (J.k >= all) { done(J); break; } }
+      else if (J.k < all) { G.use(PA[J.ty]); two(TA, TB); craters(PA[J.ty], J.ty, x, y); gl.uniform1f(PA[J.ty].u.o, 0); onto(A1); tile(PA[J.ty], x, y); gl.uniform1f(PA[J.ty].u.o, 1); onto(A2); tile(PA[J.ty], x, y); J.k++; }
+      else if (J.k >= all * 2) { if (relief(J, J.q++)) { done(J); break; } }
+      else { light(J); two(A1, A2); onto(J.out); tile(PB, x, y); J.k++; if (J.k >= all * 2 && (!J.ok || J.q > 7)) { done(J); break; } }
+    }
+    gl.bindFramebuffer(gl.FRAMEBUFFER, null); gl.enable(gl.BLEND); G.bound = null;
+  }
+  function done(J) {
+    gl.activeTexture(gl.TEXTURE0); gl.bindFramebuffer(gl.FRAMEBUFFER, null); G.bound = null; if (J.p === 'g') { gl.bindTexture(gl.TEXTURE_2D, J.out.id); gl.generateMipmap(gl.TEXTURE_2D); G.sharp(4, J.out); } if (J.p !== 'P') { if (J.tx) G.free(J.tx); J.tx = J.out; J.out = null; } J.done = true; J.ms = L.now() - J.t0; Q.splice(Q.indexOf(J), 1);
+    for (var i = 0; i < Q.length; i++) if (Q[i].p !== 'S') return; G.free(A1); G.free(A2); G.free(HT); A1 = A2 = HT = null; /* obrazy robocze po 16 MB nie sa juz potrzebne */
+  }
+
+  L.glGen = function (g) {
+    var p; G = g; gl = g.gl; TA = TB = PB = PS = A1 = A2 = F = VB = HT = PN = null; PA = {}; PH = {}; Q = []; p = gl.getShaderPrecisionFormat && gl.getShaderPrecisionFormat(gl.FRAGMENT_SHADER, gl.HIGH_FLOAT); off = !p || p.precision < 23; if (!off && L.engine.bump) Q.push({ p: 'P', ty: 'poszycie', want: 0, t: 'poszycie', t0: L.now() });
+    g.gen = {
+      can: function (kind, ty) { return !off && (kind === 'S' ? !!L.SKY[ty] : !!SURF[ty]); },
+      add: function (J) { J.t0 = L.now(); Q.push(J); },
+      sun: function (J, s) { var o = J.sun; if (!L.engine.bump || Math.abs(o.x - s.x) + Math.abs(o.y - s.y) + Math.abs(o.z - s.z) < 0.01) return; J.sun = s; J.k = 0; if (Q.indexOf(J) < 0) { J.t0 = L.now(); Q.push(J); } }, /* do konca pracy zostaje poprzedni obraz */
+      drop: function (J) { var i = Q.indexOf(J); if (i >= 0) Q.splice(i, 1); if (J.out) { G.free(J.out); J.out = null; } },
+      step: function () { var J = Q[0], i; if (!J) return false; for (i = 1; i < Q.length; i++) if (Q[i].want > J.want) J = Q[i]; if (J.p === 'P' && !L.engine.bump) { Q.splice(Q.indexOf(J), 1); return true; } try { work(J); } catch (e) { if (L.engine.strict) throw e; off = true; gl.bindFramebuffer(gl.FRAMEBUFFER, null); gl.enable(gl.BLEND); L.engine.why = 'tekstury liczy procesor: ' + (e && e.message || e); var q = Q; Q = []; q.forEach(function (J) { if (J.out) G.free(J.out); J.out = null; L.planetForget(J.t); }); } return true; }
+    };
+  };
+})(window.L);
+
 /* Petla gry, przelaczanie scen, pauza, tryb offline i samoczynne aktualizacje */
 (function (L) {
   'use strict';
-  var I = L.inp, U = L.ui, Sc = L.scenes, cur = null, name = '', pend = null, last = 0, fade = 0;
+  var I = L.inp, U = L.ui, Sc = L.scenes, cur = null, name = '', pend = null, last = 0, fade = 0, hold = null;
   L.paused = { on: false, scene: '' };
   L.S = null;
   L.sceneName = function () { return name; };
@@ -3759,33 +5063,50 @@ window.L = { VERSION: '27.1.1-719b9d', scenes: {} };
     var p = pend; pend = null;
     if (cur && cur.leave) cur.leave();
     I.flight = false; I.reset(); U.focus = null; U.press = null; U.hot = null;
-    cur = Sc[p.n]; name = p.n; fade = 1;
+    cur = Sc[p.n]; name = p.n; fade = 1; hold = L.engine.on && L.engine.umie[name] && name === 'space' ? { t: 0, e: 0 } : null;
     if (p.a.keep && cur.resume) cur.resume(); else if (!p.a.keep || cur.enter && !cur.resume && p.n !== 'map') cur.enter(p.a);
   }
+  L.playing = function () { return !L.paused.on && !!(Sc[name] && Sc[name].resume) && name !== 'title'; }; /* lot albo mapa, czyli cos, co warto zatrzymac */
   L.pause = function (keep) { if (L.paused.on) return; L.paused.on = true; if (!keep) L.paused.scene = name; I.reset(); L.sim.save(); U.focus = null; };
   L.unpause = function (silent) { L.paused.on = false; I.reset(); if (!silent && cur.resume) cur.resume(); };
 
   L.frame = function (now) {
-    var raw = now - last, dt, k; last = now;
+    var raw = now - last, dt; last = now;
     if (!(raw > 0)) raw = 16;
     dt = Math.min(raw, 50) / 1000;
-    if (name !== 'title' && !L.paused.on) L.tuneQuality(raw);
+    if (name !== 'title' && !L.paused.on && !hold) L.tuneQuality(raw);
     if (pend) swap();
     if (L.paused.on) I.flight = false;
-    I.update();
+    I.update(); if (hold && !L.paused.on && loading(dt)) { /* pauza (np. telefon schowany do kieszeni) tylko odklada wczytywanie */ L.audio.tick(); watchUpdate(dt); return; }
     if (L.bot && !L.paused.on) L.bot(dt);
     if (!I.flight) U.nav();
     L.audio.tick();
     if (!L.paused.on) { cur.update(dt); L.hud.update(dt); }
-    L.begin(); U.begin();
-    if (L.paused.on) { /* scena pod spodem jest tylko tlem */
-      k = { c: U.clicked, b: I.back }; U.clicked = null; I.pause = I.map = I.act = I.back = I.ok = false;
-      cur.draw(); U.begin(); U.clicked = k.c; I.back = k.b; L.begin(); L.drawPause();
-    } else cur.draw();
-    if (fade > 0) { fade -= dt * 4.5; L.ctx.globalAlpha = L.clamp(fade, 0, 1); L.ctx.fillStyle = '#04070d'; L.ctx.fillRect(0, 0, L.view.W, L.view.H); L.ctx.globalAlpha = 1; }
+    L.engine.pick(name); if (L.engine.now === 'webgl') { try { show(dt); } catch (e) { L.engine.fail(e); } } else show(dt); /* blad WebGL: od nastepnej klatki rysuje Canvas */
     U.end();
     watchUpdate(dt);
   };
+  /* Ekran wczytywania przed walka, tylko dla WebGL: programy, tekstury, modele i miasta powstaja tutaj, a nie w trakcie gry. Gdy wszystko jest gotowe (zwykle przygotowala to mapa), nie widac go wcale.
+     Na koniec scena rysuje sie kilka razy pod przykryciem, bo pierwsze uzycie tez kosztuje */
+  function loading(dt) {
+    var E = L.engine, q, V = L.view, u = V.u, c, w; E.pick(name); if (E.now !== 'webgl') { hold = null; return false; }
+    try {
+      q = E.prepare(); hold.t += dt; if (q >= 1) hold.e++; if (q >= 1 && (!hold.s || hold.e > 3) || hold.t > 40) { hold = null; fade = 1; I.reset(); return false; } hold.s = true; hold.p = Math.max(hold.p || 0, q);
+      L.begin(); U.begin(); if (hold.e) { cur.draw(); U.begin(); L.begin(); } c = L.ctx; w = Math.min(240 * u, V.W * 0.6); c.fillStyle = '#04070d'; c.fillRect(0, 0, V.W, V.H);
+      L.text(L.t('prep'), V.W / 2, V.H / 2 - 16 * u, 14, L.col.ink, 'center', 700); c.fillStyle = 'rgba(120,190,230,0.22)'; c.fillRect(V.W / 2 - w / 2, V.H / 2 + 4 * u, w, 3 * u); c.fillStyle = '#7fe9ff'; c.fillRect(V.W / 2 - w / 2, V.H / 2 + 4 * u, w * hold.p, 3 * u); E.end();
+    } catch (e) { E.fail(e); hold = null; return false; }
+    U.end(); return !!hold;
+  }
+  L.loading = function () { return !!hold; };
+  function show(dt) {
+    var k; L.begin(); U.begin();
+    if (L.paused.on) { /* scena pod spodem jest tylko tlem */
+      k = { c: U.clicked, b: I.back }; U.clicked = null; I.pause = I.map = I.act = I.back = I.ok = false;
+      cur.draw(); U.begin(); U.clicked = k.c; I.back = k.b; L.begin(); L.drawPause();
+    } else { cur.draw(); I.grab.draw(); }
+    if (fade > 0) { fade -= dt * 4.5; L.ctx.globalAlpha = L.clamp(fade, 0, 1); L.ctx.fillStyle = '#04070d'; L.ctx.fillRect(0, 0, L.view.W, L.view.H); L.ctx.globalAlpha = 1; }
+    L.engine.end();
+  }
 
   /* ---------- offline + aktualizacje ---------- */
   /* p: ile pobrano (0..1); st: load = pobieranie, install = instalacja, fail = przerwane; pending = nowa wersja czeka na restart.
@@ -3859,7 +5180,7 @@ window.L = { VERSION: '27.1.1-719b9d', scenes: {} };
       if (document.hidden) hidden(); else { L.audio.pause(false); wake(); if (L.checkUpdate) L.checkUpdate(); }
     }, false);
     window.addEventListener('pagehide', function () { L.sim.save(); L.saveOpt(); }, false);
-    wake();
+    wake(); L.tv.sync();
     var ver = L.store.get('ver'); if (L.VERSION !== 'dev') { if (ver && ver !== L.VERSION) { O.ph = 'done'; O.t = 0; } L.store.set('ver', L.VERSION); } /* po restarcie: potwierdzenie */
     var res = L.store.get('resume'); L.store.del('resume');
     if (res && L.sim.load()) L.go(L.S.phase === 'won' ? 'over' : 'map', { saved: true }); else L.go('title', {});
