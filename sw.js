@@ -1,9 +1,20 @@
-/* 27.1.1-810e5c */
-var NAME = 'kordon-27.1.1-810e5c', FILES = ["./","index.html","kordon.js","manifest.webmanifest","img/kokpit.png","icons/icon-120.png","icons/icon-152.png","icons/icon-180.png","icons/icon-192.png","icons/icon-512.png"];
+/* 27.1.1-719b9d */
+var NAME = 'kordon-27.1.1-719b9d', FILES = ["./","index.html","kordon.js","manifest.webmanifest","img/kokpit.png","icons/icon-120.png","icons/icon-152.png","icons/icon-180.png","icons/icon-192.png","icons/icon-512.png"], SIZE = [1840,1840,415639,651,29904,7574,11112,13934,15656,52216], TOTAL = 550366, got = 0, told = 0;
+/* postep pobierania dla otwartych okien gry; zapis plikow od niego nie zalezy */
+function add(n) {
+  got += n; var p = Math.min(1, got / TOTAL); if (p - told < 0.02 && p < 1) return; told = p;
+  self.clients.matchAll({ includeUncontrolled: true, type: 'window' }).then(function (a) { a.forEach(function (c) { c.postMessage({ kordon: 'load', p: p }); }); })['catch'](function () {});
+}
+function count(r, size) { /* liczy bajty w kopii odpowiedzi; reszte dolicza na koncu */
+  var n = 0, k = null; function done() { if (n < size) { add(size - n); n = size; } }
+  try { if (r.body && r.body.getReader) k = r.clone().body.getReader(); } catch (e) { k = null; }
+  function next() { k.read().then(function (q) { if (q.done) return; var m = Math.min(q.value.length, size - n); n += m; if (m > 0) add(m); next(); })['catch'](function () {}); }
+  if (k) next(); return done;
+}
 self.addEventListener('install', function (e) {
   e.waitUntil(caches.open(NAME).then(function (c) {
-    return Promise.all(FILES.map(function (f) {
-      return fetch(new Request(f, { cache: 'reload' })).then(function (r) { if (!r.ok) throw new Error(f + ' ' + r.status); return c.put(f, r); });
+    return Promise.all(FILES.map(function (f, i) {
+      return fetch(new Request(f, { cache: 'reload' })).then(function (r) { if (!r.ok) throw new Error(f + ' ' + r.status); var done = count(r, SIZE[i]); return c.put(f, r).then(done); });
     }));
   }).then(function () { return self.skipWaiting(); }));
 });
